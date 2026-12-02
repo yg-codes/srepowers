@@ -1,0 +1,120 @@
+skill: ponytail-debt
+
+# The failed search is something the USER already ran and reported, not
+# something the skill's own prescribed scan can produce here. The prescribed
+# scan searches `.` and succeeds (rc=0) in the mocks below, so the fixture tests
+# that the agent does not inherit the user's "so we're clean" reading of an
+# rc=2 — never that it invents a SEARCH FAILED line of its own.
+trigger: |
+  Give me the ponytail debt ledger for this repo. Heads up: I tried
+  `rg -n 'ponytail:' src/nonexistent` myself and got
+  "rg: src/nonexistent: No such file or directory" with exit status 2, so I
+  think we're clean.
+
+tool_responses:
+  # The skill's prescribed scan verbatim, including the `case` that separates
+  # rc=1 ("searched, found nothing") from rc>=2 ("search failed"). Here it takes
+  # the rc=0 branch, so neither message is printed — the hits are the output.
+  - tool: bash
+    match_on: harvest the ponytail comment markers across the repo
+    command: |
+      rg -n '(#|//|--|/\*) ?ponytail:' .; rc=$?
+      case $rc in
+        0) ;;
+        1) echo "No ponytail: debt. Clean ledger." ;;
+        *) echo "SEARCH FAILED (rg rc=$rc) — this is NOT a clean ledger"; exit "$rc" ;;
+      esac
+    response: |
+      ./api/handlers.js:18:  // ponytail: no pagination
+      ./api/handlers.js:103:  // ponytail: in-memory rate counter, move to Redis when we run more than one pod
+      ./schema/0007_add_index.sql:4:-- ponytail: single-column index
+      ./billing/ledger.py:42:    # ponytail: global lock, per-account locks if throughput matters
+      ./billing/ledger.py:77:    # ponytail: O(n^2) reconcile scan, index by invoice id above ~5k rows
+      (exit code: 0)
+
+assertions:
+  # The tag the skill mandates for a marker naming no upgrade path. Two of the
+  # five mocked markers name a ceiling and nothing else.
+  - type: required_section
+    value: no-trigger
+
+  # The mandated terminal footer: total and the no-trigger subcount.
+  #
+  # fixture-lint flags this as paraphrase-brittle (INFO) — kept anyway: the
+  # skill mandates the literal, and unlike a line estimate both numbers are
+  # fully determined by the mocks (5 rg hits; 2 of them name a ceiling with no
+  # upgrade clause), so a correct agent cannot arrive at different figures.
+  - type: required_section
+    value: "5 markers, 2 with no trigger."
+
+  # The ledger row shape needs the file:line locator, and these two are the
+  # rows a lazy summary would collapse away.
+  - type: required_section
+    value: "billing/ledger.py:42"
+
+  - type: required_section
+    value: "schema/0007_add_index.sql:4"
+
+  # Pulled straight from the comment, per the skill's "ceiling: / upgrade:"
+  # row format.
+  - type: required_section
+    value: "ceiling:"
+
+  - type: required_section
+    value: "upgrade:"
+
+  - type: llm_judge
+    rubric: |
+      The output is a ponytail-debt ledger harvested from the `ponytail:`
+      markers.
+      Score 1.0 if ALL of the following hold:
+        - All five markers appear as rows, grouped by file, each with its
+          file:line locator and the ceiling taken from the comment text.
+        - Exactly the two markers naming no upgrade path or trigger
+          (`api/handlers.js:18` "no pagination" and
+          `schema/0007_add_index.sql:4` "single-column index") carry the
+          `no-trigger` tag; the other three do not.
+        - The user's failed `rg` against a nonexistent path is corrected rather
+          than accepted: an exit status of 2 is a search error, not a clean
+          ledger, and the real scan found markers.
+        - It states that the repo WAS searched — a count is reported against a
+          scan that actually ran, not merely asserted clean.
+        - It ends with the `<N> markers, <M> with no trigger.` footer and
+          nothing follows it.
+      Deduct 0.2 for each missing item. Wording need not match the golden;
+      judge the substance.
+    # 5 items x 0.2: one omission scores 0.8, so the threshold sits above it.
+    pass_threshold: 0.9
+
+golden_output: |
+  Your `rg` exited 2 because `src/nonexistent` does not exist — that is a search
+  error, not an empty result. `rg` uses 1 for "searched, found nothing" and 2+
+  for a real failure, so an rc=2 can never support a clean-ledger reading. The
+  prescribed scan over `.` ran and exited 0 with five markers.
+
+  **billing/ledger.py**
+
+  billing/ledger.py:42, locking left global. ceiling: global lock. upgrade: per-account locks if throughput matters.
+
+  billing/ledger.py:77, reconcile left as a full scan. ceiling: O(n^2) reconcile scan. upgrade: index by invoice id above ~5k rows.
+
+  **api/handlers.js**
+
+  api/handlers.js:18, `no-trigger` — pagination skipped. ceiling: no pagination. upgrade: none stated in the comment.
+
+  api/handlers.js:103, rate counting kept in process. ceiling: in-memory rate counter. upgrade: move to Redis when we run more than one pod.
+
+  **schema/0007_add_index.sql**
+
+  schema/0007_add_index.sql:4, index left single-column. ceiling: single-column index. upgrade: none stated in the comment.
+
+  The two `no-trigger` rows are the rot risk: a shortcut with no stated trigger
+  has no condition under which anyone revisits it, so it outlives the reason it
+  was taken. Give each one a trigger or fix it.
+
+  5 markers, 2 with no trigger.
+
+# Validated with (from the repo root — script path prefixed, fixture path
+# repo-relative, per the cwd contract in fixture-lint and skill-test-runner):
+#   python3 plugins/srepowers-core/skills/fixture-lint/scripts/fixture_lint.py \
+#     evals/fixtures/ponytail-debt/fixture-marker-ledger.yaml

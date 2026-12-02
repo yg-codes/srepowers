@@ -108,3 +108,53 @@ pipeline shape and cross-references the others. Not duplicates.
 
 ---
 
+## Plugin: srepowers-swe (21 skills)
+
+General software-engineering skill surface — the idea → ship flow for
+building software, opt-in and separate from the SRE spine. Configure the
+project first with `srepowers-swe:project-onboarding` so the tracker and label
+vocabulary the other swe skills assume are in place.
+
+**Idea → ship pipeline** — sharpen, specify, split, build:
+
+| Skill | Use When |
+|-------|----------|
+| `srepowers-swe:grilling` | Sharpen an idea or plan by interview, one question at a time ("grill me") |
+| `srepowers-swe:domain-modeling` | Pin down the domain vocabulary; record hard-to-reverse decisions as ADRs |
+| `srepowers-swe:to-questionnaire` | Gather info you lack from someone who has it (vendor, service owner, approver) before specifying |
+| `srepowers-swe:to-spec` | Turn the current conversation into a spec (PRD) — synthesis, no interview |
+| `srepowers-swe:to-tickets` | Split a spec into tracer-bullet tickets on the issue tracker |
+| `srepowers-swe:tdd` | The per-cycle red → green loop for code — good tests, pre-agreed seams, anti-patterns (not the ops loop; strategy/coverage → test-master) |
+| `srepowers-swe:implement-spec` | Implement a spec's ticket graph on one integration branch with implementer/merger subagents |
+| `srepowers-swe:pr` | Write the PR body — smallest-view Summary, before/after Evidence, Merge Danger (door + blast radius) |
+| `srepowers-swe:prototype` | Throwaway code to answer a state-model or UI design question |
+
+**On-ramps and codebase upkeep:**
+
+| Skill | Use When |
+|-------|----------|
+| `srepowers-swe:backlog-triage` | Sort a *backlog* of incoming issues/PRs (not incident triage) |
+| `srepowers-swe:wayfinder` | Chart a shared map of decision tickets for a foggy, multi-session effort |
+| `srepowers-swe:improve-codebase-architecture` | Survey deepening opportunities as a visual HTML report |
+| `srepowers-swe:codebase-design` | Design a module's shape — deep modules, seams (internal, not system architecture) |
+| `srepowers-swe:diagnosing-bugs` | Hard bugs and perf regressions — tight feedback loop first, ranked falsifiable hypotheses, seam-aware regression test (infra incidents → systematic-troubleshooting) |
+| `srepowers-swe:retro` | Retrospective on a coding session — diagnose what happened with cited evidence (skill timeline, cost, stumbles, claims vs evidence), then improve the agent's environment |
+
+**Simplification (ponytail family)** — hunts over-engineering only; correctness,
+security, and performance route to `srepowers-core:code-reviewer` and
+`srepowers-domain:security-reviewer`:
+
+| Skill | Use When |
+|-------|----------|
+| `srepowers-swe:ponytail` | Writing code — forces the laziest solution that works (YAGNI, stdlib, one line) |
+| `srepowers-swe:ponytail-review` | Reviewing a *diff* for over-engineering — what to delete, one line per finding |
+| `srepowers-swe:ponytail-audit` | Auditing a *whole repo* for bloat — ranked delete/simplify list |
+| `srepowers-swe:ponytail-debt` | Harvesting `ponytail:` deferral comments into a debt ledger |
+
+**Learning and setup:**
+
+| Skill | Use When |
+|-------|----------|
+| `srepowers-swe:teach` | Learn a concept over multiple sessions using a stateful workspace |
+| `srepowers-swe:project-onboarding` | Configure the issue tracker + label vocabulary the swe skills depend on (run first) |
+

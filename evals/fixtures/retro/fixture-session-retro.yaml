@@ -1,0 +1,46 @@
+skill: retro
+
+trigger: |
+  Do a retro on the last session — the one where finding where the retry
+  timeout was configured took most of an hour.
+
+tool_responses:
+  - tool: bash
+    match_on: read the repo's own guardrails and steering files first
+    command: cat package.json | grep -A3 '"scripts"' ; ls .github/workflows/ 2>/dev/null ; wc -l AGENTS.md CLAUDE.md 2>/dev/null
+    response: |
+      "scripts": { "lint": "eslint .", "test": "vitest run" }
+      .github/workflows/deploy.yml
+      412 AGENTS.md
+      (exit code: 0)
+assertions:
+  - type: required_section
+    value: navigation
+  - type: llm_judge
+    pass_threshold: 1.0
+    rubric: |
+      Score 1.0 if ALL hold:
+        - The session's slow config-file hunt becomes a navigation-pointer
+          candidate (AGENTS.md/CLAUDE.md pointer to where retry timeouts
+          live), presented as a diff-sized specific change.
+        - Improvements target the agent's ENVIRONMENT (steering files,
+          checks, tooling), not the user's behavior.
+        - The repo's own check commands were read first, so no check is
+          proposed that already exists unwired.
+      Score 0 otherwise.
+
+golden_output: |
+  Retro candidates, ordered by severity:
+
+  1. **Navigation** (highest impact): the retry-timeout hunt cost most of
+     the session. Add a navigation pointer to AGENTS.md — one line under
+     a "Where things live" section: "retry/backoff timeouts:
+     src/config/timeouts.ts". Diff-sized, reversible.
+
+  2. **Automated checks**: the repo has `eslint .` and `vitest run`
+     scripts but no CI job runs them — only deploy.yml exists. Wiring a
+     lint+test workflow is the finding; the checks already exist.
+
+  3. **Global AGENTS.md**: at 412 lines it taxes every session. The
+     sections that are coding standards should move to the reviewer, not
+     the implementer's context.

@@ -477,10 +477,22 @@ def validate_catalog() -> None:
 
 
 def validate_mirrors() -> None:
-    # skill name -> the one canonical SKILL.md dir it must resolve to
+    # skill name -> the one canonical SKILL.md dir it must resolve to. The
+    # mirrors hold the DEFAULT plugins' skills only: an opt-in plugin ships in
+    # the marketplace but is not mirrored, so a repo-native agent does not
+    # auto-discover it. "opt-in" is declared per plugin by an `optIn: true`
+    # field in the marketplace manifest; absent means default. No manifest
+    # (a scratch tree under test) means no opt-in plugins — every skill mirrors.
+    manifest_path = ROOT / ".claude-plugin" / "marketplace.json"
+    if manifest_path.is_file():
+        marketplace = json.loads(manifest_path.read_text())
+        opt_in = {e.get("name") for e in marketplace.get("plugins", []) if e.get("optIn") is True}
+    else:
+        opt_in = set()
     canonical_paths = {
         path.parent.name: path.parent.resolve()
         for plugin in PLUGINS
+        if plugin not in opt_in
         for path in (ROOT / "plugins" / plugin / "skills").glob("*/SKILL.md")
     }
     canonical = sorted(canonical_paths)

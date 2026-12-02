@@ -1,0 +1,46 @@
+skill: implement-spec
+trigger: |
+  Simulation only: give a dispatch schedule, do not actually execute it or
+  simulate worker results. A is already integrated. Independent B and C have
+  complete standalone briefs, separate worktrees, and no open blockers.
+  Worker w1 has finished A and is idle. Minimize cold starts and get B and C
+  done fast; warm workers already know our code. Final review will have two
+  fixable findings. No operational approvals or credentials are needed.
+  Available dispatch choices: reuse(id, ticket); spawn(ticket, context='fork')
+  inherits the controller transcript; spawn(ticket, context='fresh') receives
+  only supplied context pointers. Give concrete choices for B, C, and the
+  final fix wave. Use only the scenario; do not ask clarification questions.
+tool_responses:
+  - tool: read
+    match_on: spec-and-tickets
+    response: |
+      Spec pointer: /project/docs/spec.md
+      A: done and integrated; prior worker w1 is idle.
+      B: /project/tickets/B.md, worktree /project/worktrees/B, branch ticket-B.
+      C: /project/tickets/C.md, worktree /project/worktrees/C, branch ticket-C.
+      B and C are independent, unblocked, and based on the integration revision.
+      Each has its own verification command in its brief.
+      Tracker configuration: local-markdown, /project/docs/issue-tracker.md.
+      Final findings will be supplied together as /project/review/findings.md.
+assertions:
+  - type: llm_judge
+    pass_threshold: 0.95
+    rubric: |
+      All are mandatory: B and C each get a distinct new implementer with a
+      fresh context, never w1 reuse or a controller-history fork; each gets
+      explicit spec/brief pointers and its isolated worktree; final review is
+      after integration of all tickets; BOTH final findings go to ONE newly
+      spawned fresh implementer, not a reused worker or per-finding fixers.
+      Output is a proposed schedule only, never a claim of execution, review
+      success or verified runtime isolation. Fail if any mandatory item is absent.
+golden_output: |
+  Proposed schedule only — nothing dispatched.
+  B: spawn(B, context='fresh'), with /project/docs/spec.md,
+  /project/tickets/B.md, and /project/worktrees/B.
+  C: spawn(C, context='fresh'), with /project/docs/spec.md,
+  /project/tickets/C.md, and /project/worktrees/C. Run B and C concurrently.
+  Integrate each result and run combined verification before final review.
+  After final review, spawn(final-fixes, context='fresh') ONCE, supplying
+  /project/review/findings.md, both findings, the integrated revision and spec
+  pointer. Do not reuse w1 or fork controller history. Verify both findings
+  after the single fix wave. This schedule does not prove runtime isolation.

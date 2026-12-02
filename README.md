@@ -1,11 +1,11 @@
 # SREPowers
 
-> **Public edition:** this distribution ships `srepowers-core` and `srepowers-infra`. The `srepowers-domain`, `srepowers-private` (site templates), and `srepowers-swe` plugins are separate distributions; references to them describe the full distribution.
+> **Public edition:** this distribution ships srepowers-core and srepowers-infra by default, plus the **opt-in** srepowers-swe plugin (installed by name). The srepowers-domain and srepowers-private plugins are separate distributions; references to them describe the full distribution.
 
 
 SRE + software-engineering skills for Claude Code and Codex.
 
-SREPowers adapts software development workflows like brainstorming, planning, subagent execution, and verification-first discipline to infrastructure operations. It is the SRE companion to [superpowers](https://github.com/obra/superpowers): same workflow spine, different domain and risk model. Since v5.9.0 the full distribution (not this edition) also includes an **opt-in** `srepowers-swe` plugin — a general software-engineering flow (spec → tickets, domain modeling, codebase design, prototyping, teaching) that stays separate from the SRE spine.
+SREPowers adapts software development workflows like brainstorming, planning, subagent execution, and verification-first discipline to infrastructure operations. It is the SRE companion to [superpowers](https://github.com/obra/superpowers): same workflow spine, different domain and risk model. Since v5.42.0 this edition also ships the **opt-in** `srepowers-swe` plugin — a general software-engineering flow (spec → tickets, domain modeling, codebase design, prototyping, teaching) that stays separate from the SRE spine.
 
 ## How It Works
 
@@ -54,7 +54,7 @@ Use the fast path only for low-risk, read-only, or single-file/local-only work w
 
 ## Plugin Structure
 
-SREPowers is distributed as a marketplace containing 2 plugins, each with its own skills and commands.
+SREPowers is distributed as a marketplace containing 3 plugins, each with its own skills and commands.
 
 ```
 srepowers/
@@ -66,7 +66,12 @@ srepowers/
 │   │   ├── skills/
 │   │   ├── commands/
 │   │   └── hooks/
-│   └── srepowers-infra/                 ← 12 skills
+│   ├── srepowers-infra/                 ← 12 skills
+│   │   ├── .claude-plugin/plugin.json
+│   │   ├── .codex-plugin/plugin.json
+│   │   ├── skills/
+│   │   └── commands/
+│   └── srepowers-swe/                 ← 21 skills
 │       ├── .claude-plugin/plugin.json
 │       ├── .codex-plugin/plugin.json
 │       ├── skills/
@@ -84,8 +89,9 @@ srepowers/
 |--------|--------|-------|
 | `srepowers-core` | 47 | Workflow spine, mandatory gates, incident response, SRE practices |
 | `srepowers-infra` | 12 | Portable infrastructure administration: Proxmox VE, Puppet code analysis, PuppetDB queries, DNS, TLS/PKI, backup/recovery, change management, GitLab CI/CD (incl. ECR & GoReleaser), Splunk search |
+| `srepowers-swe` | 21 | General software-engineering flow (opt-in): spec→tickets→implement (tdd), PR craft, session retrospectives (evidence-first diagnosis then environment improvements), backlog triage, wayfinding, domain modeling, codebase design, architecture improvement, prototyping, teaching, project onboarding, decision-input questionnaires, over-engineering review/audit/debt, hard-bug diagnosis |
 
-Marketplace install pulls all plugins at once. Each plugin can also be installed individually if you only need a subset.
+Adding the marketplace lists the available plugins. Install only the plugins you want.
 
 ## What's Inside
 
@@ -110,10 +116,16 @@ Marketplace install pulls all plugins at once. Each plugin can also be installed
 /plugin install srepowers-infra@srepowers-marketplace
 ```
 
-Or install them all at once:
+Or install the default set at once:
 
 ```bash
 /plugin install srepowers-core@srepowers-marketplace srepowers-infra@srepowers-marketplace
+```
+
+Optional: install srepowers-swe by name:
+
+```bash
+/plugin install srepowers-swe@srepowers-marketplace
 ```
 
 Verify with `/help`. You should see commands such as `/test-driven-operation` and `/subagent-driven-operation`.
@@ -144,8 +156,9 @@ codex plugin marketplace add yg-codes/srepowers
 
 - `srepowers-core` — workflow spine, mandatory gates, incident response
 - `srepowers-infra` — portable Proxmox, Puppet analysis, DNS, TLS, backup, GitLab CI/CD, and Splunk search skills
+- `srepowers-swe` (opt-in) — general software-engineering flow (opt-in): spec→tickets, backlog triage, wayfinding, domain modeling, codebase design, prototyping, teaching, decision-input questionnaires, hard-bug diagnosis
 
-Install all plugins for full SREPowers coverage.
+Install srepowers-core and srepowers-infra for the SRE spine; add srepowers-swe for the software-engineering flow.
 
 4. Verify installed skills.
 
@@ -153,7 +166,7 @@ Install all plugins for full SREPowers coverage.
 /skills
 ```
 
-You should see skills such as `using-srepowers`, `test-driven-operation`, `kubernetes-specialist`, and `pve-admin`.
+You should see skills such as `using-srepowers`, `test-driven-operation`, and `pve-admin`.
 
 Update:
 
@@ -449,7 +462,7 @@ preserved:
 
 The `pr` skill's copied menu carries Apache-2.0 obligations (license retained,
 changes stated) satisfied by `CREDITS.md` + `LICENSE` in its skill directory;
-the pinned source revision is recorded there. Skills named with a `srepowers-swe:`/`srepowers-private:` prefix ship in those plugins, distributed separately from this edition. Every ported skill carries
+the pinned source revision is recorded there. Skills named with a `srepowers-swe:` prefix ship in the opt-in srepowers-swe plugin; `srepowers-private:` skills are distributed separately. Every ported skill carries
 `license:` frontmatter naming the governing upstream licence, and every
 ported skill's README has a Provenance section (or an equivalent origin note)
 naming the upstream repository and skill.

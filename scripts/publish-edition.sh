@@ -20,24 +20,31 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="$(realpath -m "${DEST:-/tmp/srepowers-public-edition}")"
 GO=0
 [ "${1:-}" = "--go" ] && GO=1
-EDITION_PLUGINS=(srepowers-core srepowers-infra)
+# Default plugins: mirrored into the repo-native skill dirs and named in the
+# combined install command. OPT_IN plugins ship in the edition and are listed
+# in both marketplaces, but a user installs them by name — they are never
+# mirrored (so they are not auto-discovered by a repo-native agent) and never
+# added to the combined command. The edition is DEFAULT_PLUGINS + OPT_IN_PLUGINS.
+DEFAULT_PLUGINS=(srepowers-core srepowers-infra)
+OPT_IN_PLUGINS=(srepowers-swe)
+EDITION_PLUGINS=("${DEFAULT_PLUGINS[@]}" "${OPT_IN_PLUGINS[@]}")
 
 # Tests that depend on plugins the edition does not ship. Extend ONLY when a
 # dry-run test failure traces to an excluded plugin — never as a blanket.
-# test-container/cost-optimizer/doc-sync/network-engineer/platform-engineer/
-# terragrunt assert srepowers-domain skill content; swe-chain and
-# upstream-fresh-context assert srepowers-swe; puppet-merge-request asserts
-# srepowers-private.
+# test-container/cost-optimizer/network-engineer/platform-engineer/
+# terragrunt assert srepowers-domain skill content; puppet-merge-request and
+# doc-sync* assert srepowers-private. The swe tests ship: swe-chain and
+# upstream-fresh-context assert srepowers-swe, which is in the edition.
 EXCLUDE_TESTS=(
     test-container-engineer.sh
     test-cost-optimizer.sh
+    test-doc-sync-pull-classifier.sh
+    test-doc-sync-pull-loop-script.sh
     test-doc-sync.sh
     test-network-engineer.sh
     test-platform-engineer.sh
     test-puppet-merge-request.sh
-    test-swe-chain.sh
     test-terragrunt-expert.sh
-    test-upstream-fresh-context.sh
 )
 
 log() { printf '[edition] %s\n' "$*"; }
@@ -109,14 +116,22 @@ done
 
 # Marketplaces: keep the edition's plugin entries (jq; the manifests are the
 # single declaration of the shipped set — both validators derive from them).
+# Opt-in entries are marked "optIn": true so the mirror validators know they
+# are listed-but-not-mirrored. The SOURCE manifests never carry the field
+# (every private plugin is mirrored); only the staged copies do.
 KEEP="$(printf '%s\n' "${EDITION_PLUGINS[@]}" | jq -R . | jq -s .)"
+OPT="$(printf '%s\n' "${OPT_IN_PLUGINS[@]}" | jq -R . | jq -s .)"
 for m in .claude-plugin/marketplace.json .agents/plugins/marketplace.json; do
-    jq --argjson keep "$KEEP" '.plugins |= map(select(.name as $n | $keep | index($n)))' \
+    jq --argjson keep "$KEEP" --argjson opt "$OPT" '
+        .plugins |= map(select(.name as $n | $keep | index($n)))
+        | .plugins |= map(if (.name as $n | $opt | index($n)) then . + {optIn: true} else . end)
+    ' \
         "$SRC/$m" > "$DEST/$m"
 done
 
-# Mirrors: one symlink per shipped skill, same relative targets as upstream.
-for p in "${EDITION_PLUGINS[@]}"; do
+# Mirrors: one symlink per DEFAULT skill, same relative targets as upstream.
+# Opt-in skills are deliberately not mirrored — see DEFAULT_PLUGINS above.
+for p in "${DEFAULT_PLUGINS[@]}"; do
     for sd in "$SRC/plugins/$p/skills"/*/; do
         name="$(basename "$sd")"
         ln -s "../../plugins/$p/skills/$name" "$DEST/.agents/skills/$name"
@@ -146,21 +161,28 @@ PY
 
 # README: filter the plugin table, regenerate the Plugin Structure tree,
 # add the public-edition note. CONTRIBUTING: filter the plugin-scope table.
-python3 - "$DEST" "${EDITION_PLUGINS[@]}" "$VERSION" <<'PY'
+python3 - "$DEST" "${DEFAULT_PLUGINS[@]}" -- "${OPT_IN_PLUGINS[@]}" "$VERSION" <<'PY'
 import re
 import sys
 from pathlib import Path
 
-dest = Path(sys.argv[1])
-shipped = list(sys.argv[2:-1])
-version = sys.argv[-1]
+args = sys.argv[1:]
+dest = Path(args[0])
+sep = args.index("--")
+default = args[1:sep]
+opt_in = args[sep + 1:-1]
+version = args[-1]
+shipped = default + opt_in
+shipped_set = set(shipped)
+
+def join(names):
+    return ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
 
 readme = (dest / "README.md").read_text()
 
 # 1. plugin table rows AND install commands: keep shipped plugins only.
 # Install-command lines naming unshipped plugins read as "plugin not found"
 # for edition visitors — the exact defect the v5.41.2 review caught.
-shipped_set = set(shipped)
 rows = []
 for line in readme.splitlines():
     m = re.match(r"^/plugin install (srepowers-[a-z]+)@srepowers-marketplace$", line)
@@ -171,8 +193,8 @@ for line in readme.splitlines():
         continue
     rows.append(line)
 readme = "\n".join(rows) + "\n"
-# combined one-liner: rebuild from the shipped set
-allcmd = "/plugin install " + " ".join(f"{p}@srepowers-marketplace" for p in shipped)
+# Combined one-liner: the default set only.
+allcmd = "/plugin install " + " ".join(f"{p}@srepowers-marketplace" for p in default)
 readme = re.sub(
     r"^/plugin install (srepowers-[a-z]+@srepowers-marketplace)(?: srepowers-[a-z]+@srepowers-marketplace)+$",
     allcmd,
@@ -180,14 +202,50 @@ readme = re.sub(
     count=1,
     flags=re.MULTILINE,
 )
-# 1b. Codex install-step bullets naming unshipped plugins (bullet list form:
-# "- `srepowers-X` — description"): drop unshipped entries.
-readme = "\n".join(
-    l for l in readme.splitlines()
-    if not (m := re.match(r"^[-*] `(srepowers-[a-z]+)` — ", l)) or m.group(1) in shipped_set
+readme = readme.replace("Or install them all at once:", "Or install the default set at once:", 1)
+readme = readme.replace(
+    "Marketplace install pulls all plugins at once. Each plugin can also be installed individually if you only need a subset.",
+    "Adding the marketplace lists the available plugins. Install only the plugins you want.",
+    1,
 )
-if readme.endswith("\n\n"):
-    readme = readme[:-1]
+# Keep opt-in commands out of both copyable default install blocks.
+optional_intro = "Optional: install " + join(opt_in) + " by name:"
+if optional_intro not in readme:
+    opt_commands = [f"/plugin install {p}@srepowers-marketplace" for p in opt_in]
+    default_block_end = allcmd + "\n```"
+    if default_block_end not in readme or any(cmd + "\n" not in readme for cmd in opt_commands):
+        raise SystemExit("README Claude install commands drifted — update the stager")
+    for cmd in opt_commands:
+        readme = readme.replace(cmd + "\n", "", 1)
+    readme = readme.replace(
+        default_block_end,
+        default_block_end + "\n\n" + optional_intro + "\n\n```bash\n" + "\n".join(opt_commands) + "\n```",
+        1,
+    )
+
+# Filter the Codex plugin bullets, preserving each description verbatim.
+rows = []
+for line in readme.splitlines():
+    bullet = re.match(r"^(?P<label>[-*] `(?P<name>srepowers-[a-z]+)`)(?: \(opt-in\))?(?P<detail> — .*)$", line)
+    if bullet:
+        name = bullet["name"]
+        if name not in shipped_set:
+            continue
+        line = bullet["label"] + (" (opt-in)" if name in opt_in else "") + bullet["detail"]
+    rows.append(line)
+readme = "\n".join(rows)
+if "srepowers-domain" not in shipped_set:
+    readme = readme.replace(
+        "`test-driven-operation`, `kubernetes-specialist`, and `pve-admin`.",
+        "`test-driven-operation`, and `pve-admin`.",
+        1,
+    )
+readme = readme.replace(
+    "Install all plugins for full SREPowers coverage.",
+    "Install " + join(default) + " for the SRE spine; add " + join(opt_in)
+    + " for the software-engineering flow.",
+    1,
+)
 
 # 2. counts + mirror count from the staged tree
 counts = {p: len(list((dest / "plugins" / p / "skills").iterdir())) for p in shipped}
@@ -211,9 +269,11 @@ tree_lines.append("├── .codex-plugin/                      ← Codex plugi
 tree_lines.append("├── tests/, scripts/                    ← shared resources")
 tree_lines.append("├── evals/fixtures/                     ← skill-test fixtures")
 tree_lines.append("└── README.md, LICENSE")
-# 3. regenerate ONLY the fenced tree inside the Plugin Structure section —
+# 3. regenerate the fenced tree inside the Plugin Structure section —
 #    the plugin table lives in the same section and is already row-filtered
 #    by step 1; a whole-section replacement would eat it (it did, once).
+# The source tree lists all five plugins in one fenced block; rebuild it so
+# it shows the edition's plugins only, opt-in ones tagged.
 section_m = re.search(r"(?ms)^## Plugin Structure\s*\n.*?(?=^## |\Z)", readme)
 if section_m is None:
     raise SystemExit("README has no Plugin Structure section")
@@ -229,28 +289,43 @@ readme = readme[: section_m.start()] + sec + readme[section_m.end():]
 
 # 4. public-edition note right after the intro paragraph (string splice:
 #    a regex replacement template would parse the note as backreferences)
+not_shipped = [p for p in ("srepowers-domain", "srepowers-private") if p not in shipped_set]
 note = (
-    "> **Public edition:** this distribution ships `srepowers-core` and "
-    "`srepowers-infra`. The `srepowers-domain`, `srepowers-private` (site "
-    "templates), and `srepowers-swe` plugins are separate distributions; "
-    "references to them describe the full distribution."
+    "> **Public edition:** this distribution ships " + join(default)
+    + " by default, plus the **opt-in** " + join(opt_in) + " plugin"
+    + ("s" if len(opt_in) > 1 else "") + " (installed by name)."
+    + (" The " + join(not_shipped) + " plugin"
+       + ("s are" if len(not_shipped) > 1 else " is") + " separate distributions;"
+       + " references to " + ("them" if len(not_shipped) > 1 else "it")
+       + " describe the full distribution." if not_shipped else "")
 )
 i = readme.find("\n\n")
 if i != -1:
     readme = readme[:i] + "\n\n" + note + "\n" + readme[i:]
 
-# 5. provenance note: swe/private skills named in the table ship separately
+# 5. provenance note: skills named with a non-default prefix ship separately
+#    or opt-in; keep the pointer accurate for whichever applies.
 readme = readme.replace(
     "the pinned source revision is recorded there.",
     "the pinned source revision is recorded there. Skills named with a "
-    "`srepowers-swe:`/`srepowers-private:` prefix ship in those plugins, "
-    "distributed separately from this edition.",
+    "`srepowers-swe:` prefix ship in the opt-in srepowers-swe plugin; "
+    "`srepowers-private:` skills are distributed separately.",
+    1,
 )
 
-# 6. intro sentence claiming the edition "ships" an unshipped plugin. Fail
-# closed: if upstream wording drifts the replace would silently no-op.
+# 6. intro sentence claiming the edition "ships" swe. SWE now ships (opt-in),
+# so the claim is TRUE for this edition — leave it, but mark it opt-in in the
+# edition's voice. Fail closed on drift.
 claim = "Since v5.9.0 it also ships an **opt-in** `srepowers-swe` plugin"
-if "srepowers-swe" not in shipped_set:
+if "srepowers-swe" in opt_in:
+    if claim not in readme and "this edition also ships the **opt-in**" not in readme:
+        raise SystemExit("README intro swe claim not found — update the stager")
+    readme = readme.replace(
+        claim,
+        "Since v5.42.0 this edition also ships the **opt-in** `srepowers-swe` plugin",
+        1,
+    )
+elif "srepowers-swe" not in shipped_set:
     # idempotent: the edition's own tests re-stage an already-staged README
     if claim not in readme and "full distribution (not this edition)" not in readme:
         raise SystemExit("README intro swe claim not found — update the stager")
@@ -265,10 +340,10 @@ contrib = (dest / "CONTRIBUTING.md").read_text().splitlines()
 kept = [
     line
     for line in contrib
-    if not re.match(r"^\|\s*`(srepowers-(domain|private|swe))`\s*\|", line)
+    if not re.match(r"^\|\s*`(srepowers-(domain|private))`\s*\|", line)
 ]
 (dest / "CONTRIBUTING.md").write_text("\n".join(kept) + "\n")
-print(f"[edition] README + CONTRIBUTING rewritten for {len(shipped)} plugins")
+print(f"[edition] README + CONTRIBUTING rewritten for {len(shipped)} plugins ({len(opt_in)} opt-in)")
 PY
 
 # RELEASE-NOTES: born-sanitized, edition-only. Never derive from the private
@@ -289,10 +364,10 @@ cat > "$DEST/RELEASE-NOTES.md" <<NOTES
 $NOTES_TITLE
 
 $NOTES_LEAD
-$(printf '%s and %s' "${EDITION_PLUGINS[0]}" "${EDITION_PLUGINS[1]}") plugins.
-The full distribution additionally ships srepowers-domain,
-srepowers-private (site templates), and srepowers-swe as separate
-distributions.
+$(printf '%s and %s' "${DEFAULT_PLUGINS[0]}" "${DEFAULT_PLUGINS[1]}") plugins by default, plus the
+**opt-in** $(printf '%s' "${OPT_IN_PLUGINS[0]}") plugin (installed by name).
+The full distribution additionally ships srepowers-domain and
+srepowers-private (site templates) as separate distributions.
 
 This file is born-sanitized: edition notes are authored fresh here and
 never derived from the private development history.
@@ -375,7 +450,7 @@ if [ "$GO" -eq 1 ]; then
     GIT_NAME="$(git -C "$SRC" log -1 --format=%an)"
     GIT_EMAIL="$(git -C "$SRC" log -1 --format=%ae)"
     git -C "$DEST" -c user.name="$GIT_NAME" -c user.email="$GIT_EMAIL" \
-        commit -q -m "SREPowers public edition $VERSION (plugins: ${EDITION_PLUGINS[*]})"
+        commit -q -m "SREPowers public edition $VERSION (plugins: ${DEFAULT_PLUGINS[*]}; opt-in: ${OPT_IN_PLUGINS[*]})"
     git -C "$DEST" -c user.name="$GIT_NAME" -c user.email="$GIT_EMAIL" \
         tag -a "v$VERSION" -m "SREPowers public edition $VERSION"
     log "committed + tagged v$VERSION in $DEST (NOT pushed — publication is approval-gated, plan Task 5)"

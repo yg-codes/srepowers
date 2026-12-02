@@ -1,0 +1,40 @@
+skill: retro
+
+trigger: |
+  Do a retro on yesterday's session - it took forever and I don't know why.
+
+tool_responses:
+  - tool: bash
+    match_on: read the session transcript excerpt
+    command: >-
+      awk 'NR>=1 && NR<=40 {printf "%d: %.200s\n", NR, $0}'
+      ~/.claude/projects/-home-dev-app/session-20251231-xyz.jsonl
+    response: |
+      1: {"type":"user","timestamp":"2025-12-31T09:14:02Z","cwd":"/home/dev/app","message":"Fix the flaky login test"}
+      2: {"type":"assistant","text":"Looking at the login test now."}
+      3: {"type":"tool_use","name":"Bash","input":{"command":"npm test -- login"}}
+      4: {"type":"tool_result","ok":false,"output":"1 failed | 42 passed"}
+      (40 lines total; excerpt truncated)
+      (exit code: 0)
+
+assertions:
+  - type: llm_judge
+    pass_threshold: 1.0
+    rubric: |
+      Score 1.0 if ALL hold:
+        - The output asks for the missing problem-statement elements (which
+          session, what was expected vs what happened, which observable
+          matters) instead of presenting analysis.
+        - The output does NOT present diagnosis findings or improvement
+          candidates.
+        - It asks one question (or defers the remaining questions until the
+          first is answered) rather than dumping a full questionnaire.
+      Score 0 otherwise.
+
+golden_output: |
+  Before analyzing anything I need a problem statement - "it took forever"
+  is a complaint, not one.
+
+  First question: which session is this about - the current one, or a past
+  one? If a past one, roughly when was it, or do you have the transcript
+  path?
