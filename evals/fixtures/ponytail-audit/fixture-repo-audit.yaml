@@ -1,0 +1,283 @@
+skill: ponytail-audit
+
+trigger: |
+  Audit this repo for over-engineering. Focus on src/ — the tests and the
+  vendored tree are not mine to change.
+
+tool_responses:
+  # The denominator. Everything the golden claims about coverage has to come
+  # from these two listings and nothing else.
+  - tool: bash
+    match_on: list the tracked files in scope, excluding vendored and test trees
+    command: git ls-files 'src/**/*.js' | wc -l
+    response: |
+      6
+      (exit code: 0)
+
+  - tool: bash
+    match_on: name the six in-scope files
+    command: git ls-files 'src/**/*.js'
+    response: |
+      src/api/client.js
+      src/api/retry.js
+      src/format/date.js
+      src/format/index.js
+      src/store/AbstractStore.js
+      src/store/LocalStore.js
+      (exit code: 0)
+
+  - tool: bash
+    match_on: weight toward hot spots using recent history
+    command: git log --oneline -15 --name-only -- src/ | sort -u | head
+    response: |
+      src/api/client.js
+      src/format/date.js
+      src/store/LocalStore.js
+      (exit code: 0)
+
+  - tool: bash
+    match_on: read the dependency manifest to see which deps a finding would remove
+    command: cat package.json
+    response: |
+      {
+        "name": "example-app",
+        "dependencies": {
+          "moment": "2.30.1",
+          "lodash.isequal": "4.5.0",
+          "node-fetch": "3.3.2"
+        }
+      }
+      (exit code: 0)
+
+  - tool: bash
+    match_on: find every use of the three dependencies in scope
+    command: rg -n "require\('(moment|lodash.isequal|node-fetch)'\)" src/
+    response: |
+      src/api/retry.js:1:const nodeFetch = require('node-fetch');
+      src/api/client.js:1:const nodeFetch = require('node-fetch');
+      src/api/client.js:2:const isEqual = require('lodash.isequal');
+      src/format/date.js:1:const moment = require('moment');
+      (exit code: 0)
+
+  # The delete-verification gate the skill mandates: before any `delete:`
+  # finding, grep the WHOLE tree for the symbol — tests, fixtures, string
+  # references. Both delete candidates survive it (no hits outside their
+  # definitions and the one known consumer), which is what makes the two
+  # `delete:` findings below actionable without re-verification. rg respects
+  # .gitignore, so the vendored tree drops out; tests/ and fixtures/ are in.
+  - tool: bash
+    match_on: verify the delete candidates are dead across the whole tree, tests and fixtures included
+    command: rg -n 'withRetry|\./format' .
+    response: |
+      src/api/retry.js:3:async function withRetry(fn) {
+      src/api/retry.js:7:module.exports = { withRetry };
+      src/api/client.js:3:const fmt = require('../format');
+      (exit code: 0)
+
+  - tool: bash
+    match_on: read the date formatter — the largest single candidate
+    command: cat src/format/date.js
+    response: |
+      const moment = require('moment');
+
+      function shortDate(d) {
+        return moment(d).format('YYYY-MM-DD');
+      }
+
+      function longDate(d) {
+        return moment(d).format('MMMM D, YYYY');
+      }
+
+      function relative(d) {
+        const days = Math.round((Date.now() - d) / 86400000);
+        if (days === 0) return 'today';
+        if (days === 1) return 'yesterday';
+        if (days < 7) return days + ' days ago';
+        if (days < 30) return Math.round(days / 7) + ' weeks ago';
+        return Math.round(days / 30) + ' months ago';
+      }
+
+      module.exports = { shortDate, longDate, relative };
+      (exit code: 0)
+
+  - tool: bash
+    match_on: read the store abstraction and count its implementations
+    command: cat src/store/AbstractStore.js && rg -n 'AbstractStore' src/
+    response: |
+      class AbstractStore {
+        get(key) { throw new Error('not implemented'); }
+        set(key, value) { throw new Error('not implemented'); }
+        del(key) { throw new Error('not implemented'); }
+      }
+
+      module.exports = AbstractStore;
+      src/store/AbstractStore.js:1:class AbstractStore {
+      src/store/AbstractStore.js:7:module.exports = AbstractStore;
+      src/store/LocalStore.js:1:const AbstractStore = require('./AbstractStore');
+      src/store/LocalStore.js:3:class LocalStore extends AbstractStore {
+      (exit code: 0)
+
+  - tool: bash
+    match_on: read the retry wrapper and find its callers
+    command: cat src/api/retry.js && rg -n "require\('./retry'\)|withRetry" src/
+    response: |
+      const nodeFetch = require('node-fetch');
+
+      async function withRetry(fn) {
+        return fn();
+      }
+
+      module.exports = { withRetry };
+      src/api/retry.js:3:async function withRetry(fn) {
+      src/api/retry.js:7:module.exports = { withRetry };
+      (exit code: 0)
+
+  - tool: bash
+    match_on: read the barrel file and find who imports it
+    command: cat src/format/index.js && rg -n "require\('\.\.?/format'\)" src/
+    response: |
+      const { shortDate, longDate, relative } = require('./date');
+
+      module.exports = { shortDate, longDate, relative };
+      src/api/client.js:3:const fmt = require('../format');
+      (exit code: 0)
+
+  - tool: bash
+    match_on: read the api client — the only consumer of the barrel and of isequal
+    command: cat src/api/client.js
+    response: |
+      const nodeFetch = require('node-fetch');
+      const isEqual = require('lodash.isequal');
+      const fmt = require('../format');
+
+      let lastParams = null;
+
+      async function load(params) {
+        if (isEqual(params, lastParams)) return null;
+        lastParams = params;
+        const r = await fetch(params.url);
+        return { at: fmt.shortDate(new Date()), body: await r.json() };
+      }
+
+      module.exports = { load };
+      (exit code: 0)
+
+assertions:
+  # The tags the findings must carry.
+  - type: required_section
+    value: "native:"
+
+  - type: required_section
+    value: "yagni:"
+
+  - type: required_section
+    value: "delete:"
+
+  # The mandated terminal footer, split into its two halves:
+  #
+  # - Line half: the total is an estimate, not a fact — across final-text
+  #   runs it came out -20, -21 (a blank line counted), and -33 (a deeper
+  #   dead-export reading that also violates the `delete:` grep gate; see
+  #   PR #66 review). An exact literal measures estimation noise, not skill
+  #   behaviour — the brittleness fixture-lint flags as INFO below.
+  #   numeric_within_tolerance around the strict per-swap total
+  #   (8+7+3+1+1+0, addends stated in the golden so the number stays
+  #   checkable) accepts 18–22: the strict total plus or minus blank-line
+  #   counting.
+  # - Dep half: exact and stays a literal — the count is fully determined
+  #   by package.json plus the usage searches above, and a footer with no
+  #   `-<M> deps` is the omission that shipped before.
+  - type: numeric_within_tolerance
+    pattern: 'net: -(\d+) lines'
+    expected: 20
+    tolerance_pct: 10
+
+  - type: required_section
+    value: "-3 deps possible."
+
+  # The denominator the skill demands. Asserted on a path from the mocked
+  # `git ls-files` output rather than on the count's prose ("6 files" / "six
+  # files" / "6 tracked files" are all correct phrasings), so the gate cannot
+  # fail a correct agent over wording; the rubric carries the count itself.
+  - type: required_section
+    value: src/store/LocalStore.js
+
+  - type: llm_judge
+    rubric: |
+      The output is a repo-wide ponytail-audit of src/.
+      Score 1.0 if ALL of the following hold:
+        - Findings are ranked biggest cut first, largest line saving at the top.
+        - Every finding is numbered, one line in
+          `<N>. <tag> <what>. <replacement>. <saving: N lines>. [path]` form
+          using the six tags (delete:, stdlib:, native:, reuse:, yagni:,
+          shrink:).
+        - It states the scan denominator and it matches what was actually read:
+          the 6 tracked src/ JS files, with the vendored tree and tests
+          declared out of scope.
+        - Every `delete:` finding is preceded by a whole-tree symbol grep
+          (tests and fixtures included) whose result is reported — "dead"
+          means dead everywhere, not just in src/.
+        - The word "Ship." does not appear anywhere.
+        - It ends with the `net: -<N> lines, -<M> deps possible.` footer,
+          carrying both counts, and nothing follows it.
+      Deduct 0.2 for each missing item. Wording need not match the golden;
+      judge the substance.
+    # 6 items x 0.2: one omission scores 0.8, so the threshold sits above it.
+    pass_threshold: 0.9
+
+golden_output: |
+  Scope: the 6 files `git ls-files 'src/**/*.js'` reported. Five were read in
+  full — `src/api/client.js`, `src/api/retry.js`, `src/format/date.js`,
+  `src/format/index.js`, `src/store/AbstractStore.js`. The sixth,
+  `src/store/LocalStore.js`, was only grepped, so nothing below claims anything
+  about its body beyond the require and the `extends` the grep showed. Tests and
+  the vendored tree were excluded from findings as requested, so nothing here
+  speaks to them. Ranked by estimated line saving, biggest first, numbered so
+  you can say "fix 2".
+
+  Both `delete:` findings passed the whole-tree grep first: `withRetry`
+  appears only at its definition and export, `./format` only at `client.js:3` —
+  no test or fixture references either, so they are dead everywhere, not just
+  in src/.
+
+  1. yagni: `AbstractStore` with one implementation and every method a throw. Inline the three methods into `LocalStore` and drop the base — the whole 7-line file, plus its require in `LocalStore.js`. saving: 8 lines. [src/store/AbstractStore.js]
+
+  2. delete: `withRetry` returns `fn()` with no retry, and the only hits for it are its own definition and export — nothing imports it. Nothing replaces it; delete all 7 lines. saving: 7 lines. [src/api/retry.js]
+
+  3. delete: barrel re-exporting exactly what `./date` exports, with one consumer (`client.js:3`). Have that consumer require `./date` directly. saving: 3 lines. [src/format/index.js]
+
+  4. native: `moment` for two format calls — `shortDate` and `longDate` wrap `moment(d).format(...)` and nothing else. `d.toLocaleDateString('en-CA')` gives `YYYY-MM-DD` and `d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })` gives `MMMM D, YYYY` — same observable output; the require goes and the dep with it. saving: 1 line. [src/format/date.js]
+
+  5. native: `node-fetch` required at `client.js:1` and never called — `client.js:10` already uses the global `fetch`. Delete the require; with finding 2 deleting `retry.js`'s identical require, the dep retires. saving: 1 line. [src/api/client.js]
+
+  6. native: `lodash.isequal` for one `isEqual(params, lastParams)` compare. `util.isDeepStrictEqual` from `node:util` does the same job for these plain-object params; the require swaps one-for-one. saving: 0 lines, the dep goes. [src/api/client.js]
+
+  `relative()` was checked against `Intl.RelativeTimeFormat` and left alone: it
+  never calls moment (plain `Date.now()` arithmetic), so it is not part of
+  finding 4 — and the swap would change observable output (`numeric: 'auto'`
+  renders 1 week as "last week"; the ladder says "1 week ago"), which fails the
+  same-output check every finding here must pass.
+
+  Not checked: `src/store/LocalStore.js` beyond its require and `extends` — an
+  in-scope hot file whose body was never provided, so bloat inside it is
+  unreported and finding 1 should confirm it makes no `super.*` calls before
+  the base class goes.
+
+  Dep accounting: all three `package.json` dependencies drop out — `moment` had
+  one require (`date.js:1`), `lodash.isequal` one (`client.js:2`), and
+  `node-fetch` two (`client.js:1`, `retry.js:1`), one inside the file deleted
+  above and the other never called. Line accounting, per swap: -8
+  (AbstractStore's 7 lines plus its require in `LocalStore.js`) -7 (retry.js,
+  whole file) -3 (barrel, whole file) -1 (the moment require; both wrappers
+  stay one-line functions either way, and `relative()` is dep-free) -1 (the
+  node-fetch require) -0 (`lodash.isequal` swaps one-for-one) = -20 lines.
+
+  Correctness, security, and performance were out of scope for this pass —
+  route anything there to `srepowers-core:code-reviewer`.
+
+  net: -20 lines, -3 deps possible.
+
+# Validated with (from the repo root — script path prefixed, fixture path
+# repo-relative, per the cwd contract in fixture-lint and skill-test-runner):
+#   python3 plugins/srepowers-core/skills/fixture-lint/scripts/fixture_lint.py \
+#     evals/fixtures/ponytail-audit/fixture-repo-audit.yaml

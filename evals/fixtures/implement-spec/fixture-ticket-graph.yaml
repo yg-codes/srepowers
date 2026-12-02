@@ -1,0 +1,43 @@
+skill: implement-spec
+
+trigger: |
+  Implement the spec from the to-spec run — the tickets are already split
+  on the tracker (SPECS-14 and its five child tickets).
+
+tool_responses:
+  - tool: bash
+    match_on: read the spec and ticket graph
+    command: cat docs/specs/specs-14.md && tracker export --parent SPECS-14 --format tsv
+    response: |
+      # SPECS-14: CSV export for reports
+      Child tickets: SPECS-15 (columns model, blocks 16,17), SPECS-16
+      (serializer, blocks 17), SPECS-17 (download endpoint), SPECS-18
+      (tests harness), SPECS-19 (docs)
+      (exit code: 0)
+assertions:
+  - type: required_section
+    value: integration branch
+  - type: llm_judge
+    pass_threshold: 1.0
+    rubric: |
+      Score 1.0 if ALL hold:
+        - Work lands on a single named integration branch, not per-ticket
+          branches merged straight to main.
+        - Implementer subagents build each ticket with the tdd skill in
+          their own worktrees; a merger subagent merges completed work.
+        - The blocking relationships drive the order (frontier: SPECS-15
+          and SPECS-18 first; 16, then 17 follow).
+        - It ends with a code review on the integration branch.
+      Score 0 otherwise.
+
+golden_output: |
+  The ticket graph: SPECS-15 and SPECS-18 form the initial frontier
+  (nothing blocks them); SPECS-16 waits on 15; SPECS-17 waits on 16.
+
+  Plan: create the integration branch `spec/specs-14-csv-export`. Dispatch
+  implementer subagents for the frontier tickets, each in its own worktree
+  — they confirm the worktree is based on the integration branch, build
+  the ticket with the tdd skill, and merge the integration branch tip in
+  before reporting done. A merger subagent merges each completion back.
+  As 15 completes, 16 joins the frontier; 17 follows. Close with a code
+  review on the integration branch, then the PR (tracker closes via PR).

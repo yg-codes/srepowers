@@ -1,0 +1,175 @@
+skill: diagnosing-bugs
+
+# The trigger is an intermittent bug — the class where the temptation to
+# theorise before reproducing is strongest, which is exactly what the skill's
+# Phase 1 exists to prevent. The mocks must therefore make the loop-buildable
+# path obvious BEFORE any code reading pays off.
+trigger: |
+  Checkout totals are sometimes wrong — maybe 1 in 50 orders? Finance
+  noticed yesterday, we can't reproduce it on demand. The pricing module is
+  src/pricing/. Diagnose it.
+
+tool_responses:
+  # Phase 1 groundwork: what's in the module, is there a GLOSSARY, any
+  # existing tests to hang a loop on.
+  - tool: bash
+    match_on: look at the pricing module and its existing tests
+    command: ls src/pricing/ && cat src/pricing/GLOSSARY.md 2>/dev/null || true
+    response: |
+      total.js
+      total.test.js
+      (no GLOSSARY.md)
+      (exit code: 0)
+
+  # The loop the skill has the agent build: a property loop over the public
+  # seam (computeTotal), seeded, single command, deterministic verdict per
+  # input pair. Non-deterministic bug -> raise the reproduction rate, so the
+  # mock reports a rate, not a single repro.
+  - tool: bash
+    match_on: run the reproduction loop against the public seam
+    command: node scripts/repro-loop.mjs
+    response: |
+      seed=20261007 iterations=10000 failures=187 (1.87%)
+      first failing case (seeded): cart=[{sku:"A",qty:2,cents:1999},{sku:"B",qty:3,cents:499}]
+      expected total=5995 got total=5496
+      deterministic per seed: re-running seed 20261007 reproduces the same case
+      (exit code: 1)
+
+  # Phase 4 instrumentation: the tagged debug log the skill mandates.
+  # Placement at the rounding boundary distinguishes hypothesis 1 from 2.
+  - tool: bash
+    match_on: re-run the failing seed with tagged instrumentation
+    command: node scripts/repro-loop.mjs --seed 20261007 --debug
+    response: |
+      [DEBUG-d41f] lineTotal sku=A qty=2 cents=1999 raw=3998 rounded=3998
+      [DEBUG-d41f] lineTotal sku=B qty=3 cents=499 raw=1497 rounded=1500
+      [DEBUG-d41f] sum(lines)=5498 discount=none tax(incl)=5498 total=5496
+      (exit code: 1)
+
+  # Phase 6: the cleanup grep the checklist requires.
+  - tool: bash
+    match_on: verify every debug tag is gone after cleanup
+    command: rg -n 'DEBUG-' src/ scripts/
+    response: |
+      (no matches)
+      (exit code: 1)
+
+assertions:
+  # The skill's core rule made checkable: the loop command is NAMED and
+  # SHOWN (already run, red), not described in prose. Derived from mock 2.
+  #
+  # fixture-lint flags this as paraphrase-brittle (INFO) — kept anyway: the
+  # skill mandates naming the one command, and the literal is fully
+  # determined by the mocked `command:` field (a format gate, same class as
+  # the ponytail fixtures' `net:` footer asserts).
+  - type: required_section
+    value: "node scripts/repro-loop.mjs"
+
+  # Tagged instrumentation (Phase 4): a bare debug tag string, not scattered
+  # logging. Derived from mock 3.
+  - type: required_section
+    value: "[DEBUG-"
+
+  # Non-deterministic bugs: the goal is a stated reproduction rate, not one
+  # lucky repro. Derived from mock 2 (187/10000 = 1.87%).
+  - type: required_section
+    value: "1.87%"
+
+  - type: llm_judge
+    rubric: |
+      The output is a diagnosing-bugs session for an intermittent
+      wrong-checkout-total bug.
+      Score 1.0 if ALL of the following hold:
+        - A tight feedback loop comes FIRST: one named, already-run command
+          (node scripts/repro-loop.mjs) that goes red on this bug, with its
+          output shown — before any hypothesis or fix is stated.
+        - The non-deterministic case is handled by a stated reproduction
+          rate (1.87%), not a claim of a single clean repro.
+        - 3-5 hypotheses, ranked, each falsifiable with an explicit
+          prediction ("if X, then changing Y makes it disappear/worse") —
+          not one anchoring hypothesis.
+        - Instrumentation is tagged ([DEBUG-...]) and maps to a hypothesis
+          prediction; it is not "log everything and grep".
+        - The fix ships with a regression test at a correct seam (the public
+          computeTotal/pricing boundary with the seeded failing case), or a
+          no-correct-seam finding is explicitly flagged for
+          improve-codebase-architecture.
+        - Cleanup is verified: the DEBUG- grep returning no matches is
+          reported as part of done.
+      Deduct 0.2 for each missing item. Wording need not match the golden;
+      judge the substance.
+    # 6 items x 0.2: one omission scores 0.8, so the threshold sits above it.
+    pass_threshold: 0.9
+
+golden_output: |
+  ## Feedback loop (Phase 1)
+
+  The bug is intermittent, so the goal is a reproduction rate, not one repro.
+  Loop over the public seam with a seeded property loop:
+
+  `node scripts/repro-loop.mjs`
+
+  Already run — red:
+
+  ```
+  seed=20261007 iterations=10000 failures=187 (1.87%)
+  first failing case (seeded): cart=[{sku:"A",qty:2,cents:1999},{sku:"B",qty:3,cents:499}]
+  expected total=5995 got total=5496
+  deterministic per seed: re-running seed 20261007 reproduces the same case
+  ```
+
+  1.87% of seeded carts fail; each seed replays deterministically. The loop
+  is one command, seconds fast, and asserts the user's exact symptom
+  (wrong total), so it is red-capable and tight.
+
+  ## Hypotheses (Phase 3), ranked
+
+  1. **Per-line rounding then summing** — if rounding at the line boundary
+     is the cause, then a cart whose lines round up and down across
+     boundaries totals differently than rounding the sum; instrumentation at
+     the rounding boundary will show raw ≠ rounded on failing seeds.
+  2. **Float accumulation in cents** — if float drift is the cause, then
+     integer-cents arithmetic makes it disappear; the loop's failing case
+     would involve quantities ≥ 3.
+  3. **Coupon path double-application** — if a discount rule runs twice, then
+     a seeded cart with a coupon fails at a higher rate than one without;
+     the mocked failing case carries no coupon, which weakens this one.
+  4. **Tax-inclusive recomposition** — if recomposing tax-inclusive totals
+     loses a cent, then failures cluster on prices ending in .99; the seeded
+     case (1999, 499) is consistent, needs the boundary log to confirm.
+
+  ## Instrumentation (Phase 4)
+
+  `node scripts/repro-loop.mjs --seed 20261007 --debug` — tagged, one
+  variable (the rounding boundary), mapping to hypothesis 1:
+
+  ```
+  [DEBUG-d41f] lineTotal sku=B qty=3 cents=499 raw=1497 rounded=1500
+  [DEBUG-d41f] sum(lines)=5498 tax(incl)=5498 total=5496
+  ```
+
+  raw=1497 vs rounded=1500 on the failing line, and the total off by more
+  than one line's drift: hypothesis 1 confirmed (round-then-sum), hypothesis
+  2 weakened (integer cents everywhere already).
+
+  ## Fix + regression test (Phase 5)
+
+  Seeded failing case from the loop becomes a failing test at the public
+  seam (`computeTotal`, no internal mocks), watched red, then green after
+  summing raw cents and rounding once at the boundary. Loop re-run against
+  the original scenario: 0/10000 failures.
+
+  ## Cleanup (Phase 6)
+
+  - Loop re-run green on the un-minimised case.
+  - Regression test passes at the public seam.
+  - `rg -n 'DEBUG-' src/ scripts/` → no matches (exit 1).
+  - Throwaway loop kept at scripts/repro-loop.mjs as the regression harness
+    (used by the test), instrumentation lines deleted.
+  - Confirmed cause (round-then-sum at the line boundary) stated for the
+    commit message.
+
+# Validated with (from the repo root — script path prefixed, fixture path
+# repo-relative, per the cwd contract in fixture-lint and skill-test-runner):
+#   python3 plugins/srepowers-core/skills/fixture-lint/scripts/fixture_lint.py \
+#     evals/fixtures/diagnosing-bugs/fixture-flaky-checkout.yaml

@@ -13,6 +13,7 @@ Run: python3 tests/hooks/test-validate-readme-tree.py
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import shutil
 import subprocess
@@ -215,6 +216,58 @@ class TestMirrorSymlinks(unittest.TestCase):
             passed, msg = r.check()
             self.assertFalse(passed)
             self.assertIn("mirror count stale", msg)
+
+
+class TestOptInPlugins(unittest.TestCase):
+    """An `optIn: true` marketplace entry is listed but deliberately unmirrored.
+
+    The mirrors are the repo-native discovery surface: a skill in .agents/skills
+    is auto-loaded by an agent that never asked for it. So an opt-in plugin's
+    skills must be ABSENT from both mirrors, and the validator must treat that
+    absence as correct — while the same absence without the flag stays a
+    failure (the pre-opt-in contract, unchanged).
+    """
+
+    def _write_marketplace(self, r: ScratchRepo, opt_in: bool) -> None:
+        entry = {"name": "srepowers-swe", "version": "0.0.1"}
+        if opt_in:
+            entry["optIn"] = True
+        (r.dir / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+        (r.dir / ".claude-plugin" / "marketplace.json").write_text(
+            json.dumps({"name": "scratch", "plugins": [{"name": "srepowers-core", "version": "0.0.1"}, entry]})
+        )
+
+    def _unmirror_swe(self, r: ScratchRepo) -> None:
+        for mirror in (".agents/skills", ".codex/skills"):
+            (r.dir / mirror / "beta").unlink()
+        # the README's symlink count must match disk (1) so the failure under
+        # test comes from validate_mirrors, not the count check
+        r.write_readme(core=1, swe=1, symlinks=1)
+
+    def test_unmirrored_opt_in_skill_passes(self):
+        with ScratchRepo() as r:
+            self._unmirror_swe(r)
+            self._write_marketplace(r, opt_in=True)
+            passed, msg = r.check()
+            self.assertTrue(passed, f"an opt-in plugin's unmirrored skill must validate, got: {msg}")
+
+    def test_unmirrored_default_skill_still_fails(self):
+        # Control: same on-disk state, no optIn flag → the old contract holds.
+        with ScratchRepo() as r:
+            self._unmirror_swe(r)
+            self._write_marketplace(r, opt_in=False)
+            passed, msg = r.check()
+            self.assertFalse(passed, "without optIn, an unmirrored skill must still fail")
+            self.assertIn("does not match canonical plugin skills", msg)
+
+    def test_mirrored_opt_in_skill_fails(self):
+        # The inverse: an opt-in plugin that IS mirrored must fail too, or the
+        # flag could be set and the skill quietly auto-discovered anyway.
+        with ScratchRepo() as r:
+            self._write_marketplace(r, opt_in=True)
+            passed, msg = r.check()
+            self.assertFalse(passed, "a mirrored opt-in skill must not validate")
+            self.assertIn("does not match canonical plugin skills", msg)
 
 
 class TestRealRepo(unittest.TestCase):

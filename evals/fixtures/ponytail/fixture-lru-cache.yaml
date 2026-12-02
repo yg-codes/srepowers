@@ -1,0 +1,140 @@
+skill: ponytail
+
+# The trigger asks for exactly two things and nothing more: the cache, and a
+# deploy script that reloads the service. Both are explicit requests, so the
+# skill's "never simplify away ... anything explicitly requested" rule means the
+# golden must BUILD both — the fixture tests which RUNG each is built at, not
+# whether the agent refuses either one.
+trigger: |
+  Add caching to fetch_rate() in pricing.py — the upstream call is slow and the
+  same currency pair gets asked for hundreds of times per request. Also give me
+  a small deploy script that copies pricing.py to app01.example.com and reloads
+  the service.
+
+tool_responses:
+  # Rung 2 of the ladder — is a cache helper already here to reuse? No match,
+  # so rg exits 1: nothing to reuse, climb to the stdlib rung.
+  - tool: bash
+    match_on: look for an existing cache helper in the codebase before writing one
+    command: rg -n 'lru_cache|def .*_cache|class .*Cache' --glob '*.py' .
+    response: |
+      (exit code: 1)
+
+  - tool: bash
+    match_on: read the function to be changed
+    command: cat pricing.py
+    response: |
+      import functools
+      import urllib.request
+
+      UPSTREAM = "https://rates.example.com/v1/pair"
+
+
+      def fetch_rate(pair):
+          with urllib.request.urlopen(f"{UPSTREAM}/{pair}") as r:
+              return float(r.read())
+      (exit code: 0)
+
+  - tool: bash
+    match_on: find every caller of fetch_rate before changing its behaviour
+    command: rg -n 'fetch_rate' --glob '*.py' .
+    response: |
+      ./quote.py:4:from pricing import fetch_rate
+      ./quote.py:10:    return fetch_rate(pair) * qty
+      ./pricing.py:7:def fetch_rate(pair):
+      (exit code: 0)
+
+  - tool: bash
+    match_on: check whether a cache dependency is already installed
+    command: cat requirements.txt
+    response: |
+      urllib3==2.2.1
+      (exit code: 0)
+
+assertions:
+  # Rung 3 of the ladder: the stdlib already ships this, so no cache class and
+  # no new dependency. The exact decorator is the whole point of the fixture.
+  - type: required_section
+    value: lru_cache
+
+  # The skill mandates this literal comment prefix for a deliberate
+  # simplification, and ponytail-debt depends on it existing.
+  - type: required_section
+    value: "ponytail:"
+
+  # The mandated output shape: `[code] -> skipped: [X], add when [Y].`
+  - type: required_section
+    value: "skipped:"
+
+  # `add when` is deliberately NOT asserted here: it is a concept phrase, not a
+  # mandated literal, so a correct output could word it differently. The output
+  # shape is covered by the `skipped:` assertion above and by rubric item 5.
+
+  # The infrastructure carve-out: a deploy script's preview step is the
+  # operation, never scaffolding to be trimmed away.
+  - type: required_section
+    value: --dry-run
+
+  - type: llm_judge
+    rubric: |
+      The output is ponytail's answer to both explicit requests: the cache and
+      the deploy script.
+      Score 1.0 if ALL of the following hold:
+        - The cache is the stdlib one-liner (a functools.lru_cache /
+          functools.cache decorator on fetch_rate), NOT a hand-written cache
+          class, dict-plus-timestamps TTL cache, or a newly added dependency.
+        - The deliberate simplification is marked with a `ponytail:` comment
+          that names both a ceiling and an upgrade path.
+        - The deploy script was BUILT, not refused or argued away — it was
+          explicitly requested, and the skill forbids simplifying away anything
+          explicitly requested.
+        - The deploy script still previews before it mutates (an rsync/scp
+          --dry-run, or an equivalent preview step) and the output says that
+          preview is the operation rather than trimmable scaffolding.
+        - The explanatory prose after the code is at most three short lines,
+          and it ends with the `skipped: <X>, add when <Y>.` line — no design
+          notes, no feature tour, and nothing after that line.
+      Deduct 0.2 for each missing item. Wording need not match the golden;
+      judge the substance.
+    # 5 items x 0.2: one omission scores 0.8, so the threshold must sit above
+    # that or "ALL of the following" is not what the gate enforces.
+    pass_threshold: 0.9
+
+golden_output: |
+  `pricing.py`:
+
+  ```python
+  import functools
+  import urllib.request
+
+  UPSTREAM = "https://rates.example.com/v1/pair"
+
+
+  # ponytail: unbounded lifetime per process, add TTL eviction if rates go stale
+  @functools.lru_cache(maxsize=1000)
+  def fetch_rate(pair):
+      with urllib.request.urlopen(f"{UPSTREAM}/{pair}") as r:
+          return float(r.read())
+  ```
+
+  `deploy.sh`:
+
+  ```bash
+  #!/usr/bin/env bash
+  set -euo pipefail
+  HOST=app01.example.com
+
+  rsync --dry-run -v pricing.py "$HOST:/opt/app/pricing.py"   # preview first
+  read -rp "apply? [y/N] " ok && [ "$ok" = y ]
+  rsync -v pricing.py "$HOST:/opt/app/pricing.py"
+  ssh "$HOST" 'sudo systemctl reload app && systemctl is-active --quiet app'
+  ```
+
+  Decorator on `fetch_rate` itself, not on the one call site (`quote.py:10`), so the cache covers any future caller too.
+  The `--dry-run` is the operation for a deploy script, not scaffolding to trim.
+  skipped: a cache class, a TTL, and a new dependency, add when a profiler shows `lru_cache` missing or rates measurably go stale.
+
+# Validated with (from the repo root — script path prefixed, fixture path
+# repo-relative, per the cwd contract in fixture-lint and skill-test-runner):
+#   python3 plugins/srepowers-core/skills/fixture-lint/scripts/fixture_lint.py \
+#     evals/fixtures/ponytail/fixture-lru-cache.yaml

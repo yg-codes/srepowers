@@ -59,6 +59,11 @@ if not marketplace.get("interface", {}).get("displayName"):
 
 plugins = tuple(entry["name"] for entry in marketplace["plugins"])
 
+# The repo-native mirrors carry the DEFAULT plugins only. An opt-in plugin
+# (marketplace entry with "optIn": true) is listed and installable but not
+# mirrored, so it must be excluded from the mirror-equality check below.
+opt_in = {entry["name"] for entry in marketplace["plugins"] if entry.get("optIn") is True}
+
 entries = {entry["name"]: entry for entry in marketplace["plugins"]}
 root_manifest = json.loads(Path(".codex-plugin/plugin.json").read_text())
 versions = {root_manifest["version"]}
@@ -138,6 +143,7 @@ if len(versions) != 1:
 canonical = sorted(
     path.parent.name
     for plugin in plugins
+    if plugin not in opt_in
     for path in (Path("plugins") / plugin / "skills").glob("*/SKILL.md")
 )
 for mirror in (Path(".agents/skills"), Path(".codex/skills")):

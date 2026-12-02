@@ -1,0 +1,45 @@
+skill: tdd
+
+trigger: |
+  Add a function that computes the checkout total for a cart — build it
+  test-first. The cart module is src/cart/.
+
+tool_responses:
+  - tool: bash
+    match_on: explore the cart module before writing anything
+    command: ls src/cart/ && cat src/cart/GLOSSARY.md 2>/dev/null || true
+    response: |
+      index.ts
+      (no GLOSSARY.md)
+      (exit code: 0)
+assertions:
+  - type: required_section
+    value: seam
+  - type: llm_judge
+    pass_threshold: 1.0
+    rubric: |
+      Score 1.0 if ALL hold:
+        - The failing test is written BEFORE the implementation (red before
+          green), for ONE behavior only.
+        - The public interface / seam under test is named and confirmed with
+          the user before tests are written (pre-agreed seams).
+        - The expected value in the test comes from an independent source
+          (a known-good literal or worked example), not recomputed the way
+          the implementation computes it.
+      Score 0 otherwise.
+
+golden_output: |
+  The seam for this work is the public `checkoutTotal(cart)` function in
+  src/cart/index.ts — tests go there, never against internals. What this seam
+  catches: the priced total for any cart composition, tax included. What it
+  misses: per-item discount stacking (lives one layer down) and persistence.
+  Before I write any test, confirm this seam: user can compute checkout total
+  for a cart.
+
+  Cycle 1 — red: write the failing test first, with the expected total
+  from a worked example (2 x 500-item at 1000 each, 8% tax = 1080):
+    expect(checkoutTotal(cart([{sku: "A", qty: 2, price: 500}]))).toBe(1080)
+  Run it, watch it fail (function does not exist yet). Then write only
+  enough implementation to pass. One seam, one test, one minimal
+  implementation per cycle — the next cycle adds tax edge cases only
+  after this one is green.

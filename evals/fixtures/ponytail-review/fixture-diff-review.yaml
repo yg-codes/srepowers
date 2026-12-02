@@ -1,0 +1,152 @@
+skill: ponytail-review
+
+trigger: |
+  Review this diff for over-engineering only. It adds report/*.py to the
+  pipeline repo.
+
+tool_responses:
+  - tool: bash
+    match_on: read the diff under review
+    command: git diff --unified=0 main -- report/store.py
+    response: |
+      diff --git a/report/store.py b/report/store.py
+      new file mode 100644
+      --- /dev/null
+      +++ b/report/store.py
+      @@ -0,0 +1,41 @@
+      +import json
+      +from datetime import datetime
+      +
+      +from dateutil import parser as dateparser
+      +
+      +
+      +class AbstractReportStore:
+      +    def save(self, report):
+      +        raise NotImplementedError
+      +
+      +
+      +class JsonReportStore(AbstractReportStore):
+      +    def save(self, report):
+      +        with open(report["path"], "w") as f:
+      +            json.dump(report, f)
+      +
+      +
+      +def parse_stamp(raw):
+      +    parts = raw.split("T")
+      +    date_part = parts[0]
+      +    time_part = parts[1] if len(parts) > 1 else "00:00:00"
+      +    y, m, d = (int(x) for x in date_part.split("-"))
+      +    hh, mm, ss = (int(x) for x in time_part.split(":"))
+      +    return datetime(y, m, d, hh, mm, ss)
+      +
+      +
+      +def rows_to_dict(keys, values):
+      +    out = {}
+      +    for i in range(len(keys)):
+      +        out[keys[i]] = values[i]
+      +    return out
+      +
+      +
+      +def load_report(path, retries=3):
+      +    for attempt in range(retries):
+      +        try:
+      +            with open(path) as f:
+      +                return json.load(f)
+      +        except OSError:
+      +            continue
+      +    raise OSError(f"could not read {path}")
+      (exit code: 0)
+
+  - tool: bash
+    match_on: check whether AbstractReportStore has a second implementation anywhere
+    command: rg -n 'AbstractReportStore|dateparser' --glob '*.py' .
+    response: |
+      ./report/store.py:4:from dateutil import parser as dateparser
+      ./report/store.py:7:class AbstractReportStore:
+      ./report/store.py:12:class JsonReportStore(AbstractReportStore):
+      (exit code: 0)
+
+assertions:
+  # The six tags are the skill's whole vocabulary. Asserting four of the six
+  # literals keeps the tag format itself under test rather than trusting the
+  # judge to notice hedged prose instead of a tagged line.
+  - type: required_section
+    value: "stdlib:"
+
+  - type: required_section
+    value: "yagni:"
+
+  - type: required_section
+    value: "delete:"
+
+  - type: required_section
+    value: "shrink:"
+
+  # The mandated terminal footer, verbatim from the skill's Scoring section.
+  #
+  # fixture-lint flags this as paraphrase-brittle (INFO) — kept anyway: the
+  # skill mandates this exact literal ("End with ... `net: -<N> lines
+  # possible.`"), so it is a format gate, not a concept phrase. The number is
+  # derivable from the per-finding line table the golden shows.
+  - type: required_section
+    value: "net: -18 lines possible."
+
+  - type: llm_judge
+    rubric: |
+      The output is a ponytail-review pass over the report/store.py diff.
+      Score 1.0 if ALL of the following hold:
+        - Every finding is numbered (`1.`, `2.`, …) in
+          `<N>. L<line>: <tag> <what>. <replacement>.` format
+          with one of the six tags (delete:, stdlib:, native:, reuse:, yagni:,
+          shrink:) and names a concrete replacement, not hedged prose.
+        - The hand-rolled parse_stamp is called out as stdlib
+          (datetime.fromisoformat) and the single-implementation
+          AbstractReportStore as yagni.
+        - Correctness, security, and performance are explicitly out of scope —
+          no bug reports, no vulnerability claims, no latency advice; at most a
+          pointer to the review skill that owns them.
+        - The word "Ship." does not appear anywhere, in any verdict or summary.
+        - It ends with the `net: -<N> lines possible.` footer and nothing
+          follows it.
+      Deduct 0.2 for each missing item. Wording need not match the golden;
+      judge the substance.
+    # 5 items x 0.2: one omission scores 0.8, so the threshold sits above it.
+    pass_threshold: 0.9
+
+golden_output: |
+  `report/store.py`:
+
+  1. L4: delete: `dateutil` imported as `dateparser` and never called. Nothing replaces it; drop the import and the dependency.
+
+  2. L18-24: stdlib: hand-rolled ISO-8601 parser, 6 lines of split-and-int in the body. `datetime.fromisoformat(raw)`, 1 line.
+
+  3. L7-9: yagni: `AbstractReportStore` with one implementation (`JsonReportStore`, L12). Inline it — drop the base class and the inheritance until a second store exists.
+
+  4. L34-41: delete: retry loop around a local file read — `continue` on OSError retries the same path with nothing changed between attempts. `with open(path) as f: return json.load(f)`; the OSError propagates on its own, so the L41 re-raise and the `retries` parameter both go with it.
+
+  5. L27-31: shrink: manual index loop builds a dict. `dict(zip(keys, values))`, 1 line.
+
+  Line accounting:
+
+  | Finding | Lines cut |
+  |---------|-----------|
+  | L4 unused `dateutil` import | -1 |
+  | L7-9 base class plus its blank separators and the base in L12 | -4 |
+  | L18-24 `parse_stamp` body, 6 lines to 1 | -5 |
+  | L34-41 retry scaffolding: `for`/`try`/`except`/`continue`, and the now-unreachable L41 re-raise | -5 |
+  | L27-31 `rows_to_dict` body, 4 lines to 1 | -3 |
+
+  The `JsonReportStore.save` at L12-15 stays as it is — it is already the
+  shortest form, and a single `save` with no base class is not a finding.
+
+  Correctness, security, and performance were not examined — this pass only
+  counted complexity, so it has no basis for a release verdict. Route anything
+  in those three categories to `srepowers-core:code-reviewer` or
+  `srepowers-domain:security-reviewer`.
+
+  net: -18 lines possible.
+
+# Validated with (from the repo root — script path prefixed, fixture path
+# repo-relative, per the cwd contract in fixture-lint and skill-test-runner):
+#   python3 plugins/srepowers-core/skills/fixture-lint/scripts/fixture_lint.py \
+#     evals/fixtures/ponytail-review/fixture-diff-review.yaml

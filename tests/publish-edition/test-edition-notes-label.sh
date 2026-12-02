@@ -55,6 +55,13 @@ notes="$(run_and_read_notes -)"
 printf '%s' "$notes" | grep -qxF "$PLAIN" || { echo "FAIL: default cut missing plain title '$PLAIN'" >&2; exit 1; }
 if printf '%s' "$notes" | grep -q "(initial)"; then echo "FAIL: default cut says (initial)" >&2; exit 1; fi
 printf '%s' "$notes" | grep -q "^An edition of SREPowers" || { echo "FAIL: default lead wrong" >&2; exit 1; }
+# Opt-in boundary in the notes: swe ships, by name; domain/private do not.
+# The generated file wraps lines, so compare whitespace-collapsed.
+notes_flat="$(printf '%s' "$notes" | tr '\n' ' ' | tr -s ' ')"
+printf '%s' "$notes_flat" | grep -q 'plus the \*\*opt-in\*\* srepowers-swe plugin (installed by name)' \
+    || { echo "FAIL: default notes lost the opt-in swe wording" >&2; exit 1; }
+printf '%s' "$notes_flat" | grep -q 'srepowers-swe as separate' \
+    && { echo "FAIL: notes still say swe is a separate distribution" >&2; exit 1; }
 if printf '%s' "$notes" | grep -qE '\bp[p]r\b|infra_(sit|uat|prod)|INFRA-[0-9]|[_]cu[_]|[_]mr[_]'; then echo "FAIL: default notes not born-sanitized" >&2; exit 1; fi
 echo "ok   default: plain title, no (initial), sanitized"
 

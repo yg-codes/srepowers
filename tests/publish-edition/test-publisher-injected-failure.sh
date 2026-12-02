@@ -52,7 +52,10 @@ grep -q "test-mmm-injected-failure" "$WORK/run.log" \
     || fail "injected test never ran — wrong failure surface"
 grep -q "content tests failed" "$WORK/run.log" \
     || fail "failed for a different reason than the injected test"
-grep -qE "edition.*5\.4[0-9]" "$WORK/run.log" \
+# Version-independent: the preflight logs the edition version from the
+# manifests, whatever it is. Assert the shape, never a literal (the old
+# `5\.4[0-9]` check would have gone red on the first 5.5 or 6.0 release).
+grep -qE "^\[edition\] edition [0-9]+\.[0-9]+\.[0-9]+ from [0-9a-f]+: srepowers-core" "$WORK/run.log" \
     || fail "run did not reach staging (preflight died early)"
 
 echo "PASS: publisher dies at the injected middle-test failure (rc=$rc, 'content tests failed')"

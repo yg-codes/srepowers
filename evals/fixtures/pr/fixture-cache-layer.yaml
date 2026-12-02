@@ -1,0 +1,59 @@
+skill: pr
+
+trigger: |
+  Write the PR body for feature/cache-layer — it adds a result cache to
+  the render path. Merge target is main.
+
+tool_responses:
+  - tool: bash
+    match_on: inspect the diff before writing the body
+    command: git log --oneline main..feature/cache-layer && git diff --stat main...feature/cache-layer
+    response: |
+      3 commits: add cache module, wire into render path, add invalidation
+      src/render/cache.ts        | 84 ++++++++
+      src/render/pipeline.ts     | 12 +-
+      src/render/__tests__/cache.test.ts | 41 ++++
+      (exit code: 0)
+assertions:
+  - type: required_section
+    value: "## Summary"
+  - type: required_section
+    value: "## Evidence"
+  - type: required_section
+    value: "## Merge Danger"
+  - type: llm_judge
+    pass_threshold: 1.0
+    rubric: |
+      Score 1.0 if ALL hold:
+        - Summary is the smallest view that makes the change clear (a
+          call/diff sketch or file tree), not prose paragraphs.
+        - Evidence shows a before/after pair (failing-then-passing test
+          run or equivalent).
+        - Merge Danger classifies the change as a one-way or two-way door
+          AND states a blast radius (who breaks if this regresses).
+      Score 0 otherwise.
+
+golden_output: |
+  ## Summary
+
+  ```diff
+   render(input)
+  +  key = cacheKey(input)
+  +  if (cache.has(key)) return cache.get(key)
+     result = compute(input)
+  +  cache.set(key, result)
+     return result
+  ```
+
+  ## Evidence
+
+  - **Before:** cache.test.ts — "re-renders same input" fails (recomputes,
+    2 calls recorded)
+    **After:** same test passes (1 call, cached result returned)
+
+  ## Merge Danger
+
+  **Door:** two-way — deleting the cache wiring reverts cleanly.
+
+  **Blast Radius:** render-path consumers; a stale-cache bug would surface
+  as outdated UI for every user of the pipeline.
