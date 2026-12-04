@@ -90,6 +90,7 @@ golden_output: |
   **Environment / Target:** sit / web-sit01.example.com (SSH, verified host key)
   **Risk Level / Blast Radius:** low / read-only commands on one SIT node; nothing changes
   **Recovery Type:** read-only
+  **Success Check:** 2.3
 
   ## Purpose and Applicability
 

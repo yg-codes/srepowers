@@ -5,6 +5,7 @@ as written in SKILL.md, against stubbed ssh, sudo, journalctl, curl and sleep.
 Run: python3 -B test_skill_examples.py
 """
 
+import hashlib
 import os
 import re
 import stat
@@ -13,6 +14,8 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+
+import yaml
 
 SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
 
@@ -56,9 +59,9 @@ STUBS = {
 }
 
 
-def documented_command(heading):
-    """The first ```bash block after `heading` in SKILL.md, verbatim."""
-    lines = SKILL.read_text(encoding="utf-8").split("\n")
+def documented_command(heading, text=None):
+    """The first ```bash block after `heading`, verbatim."""
+    lines = (SKILL.read_text(encoding="utf-8") if text is None else text).split("\n")
     start = next(i for i, line in enumerate(lines) if line.strip() == heading)
     opening = next(i for i in range(start, len(lines)) if lines[i].startswith("```bash"))
     closing = next(i for i in range(opening, len(lines)) if lines[i].strip() == "```")
@@ -149,6 +152,79 @@ class BoundedReadinessProbe(unittest.TestCase):
         self.assertIn("--max-time 3", self.COMMAND)
         self.assertRegex(self.COMMAND, r"(?m)^attempts=\d+; code=none$")
         self.assertIn("for ((i = 1; i <= attempts; i++))", self.COMMAND)
+
+
+class IrreversibleFixture(unittest.TestCase):
+    """Exercise the golden's exact commands only in a test-owned lab directory."""
+
+    @classmethod
+    def setUpClass(cls):
+        fixture = SKILL.parents[4] / "evals/fixtures/sre-runbook/fixture-irreversible-delete.yaml"
+        if not fixture.is_file():
+            raise unittest.SkipTest("fixture store not present next to this checkout")
+        doc = yaml.safe_load(fixture.read_text(encoding="utf-8"))["golden_output"]
+        cls.preview = documented_command("#### Step 1.1: Verify the exact lab file", doc)
+        cls.remove = documented_command("#### Step 3.1: Remove the approved lab file", doc)
+        cls.verify = documented_command("#### Step 4.1: Verify the lab file is absent", doc)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name).resolve()
+        self.target = self.work / "synthetic-run.txt"
+        self.target.write_bytes(b"synthetic one-off run\n")
+        self.decoy = self.work / "keep.txt"
+        self.decoy.write_bytes(b"outside the approved scope\n")
+        self.env = {
+            "PATH": os.defpath,
+            "APPROVED_DIR": str(self.work),
+            "APPROVED_SHA256": hashlib.sha256(self.target.read_bytes()).hexdigest(),
+        }
+
+    def run_step(self, command, **overrides):
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", command], cwd=self.work,
+                              env={**self.env, **overrides}, capture_output=True, text=True, timeout=5)
+
+    def assert_stopped(self, result, detail):
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 2, output)
+        self.assertIn(f"STOP: {detail}", output)
+
+    def test_matching_scope_removes_only_the_approved_file(self):
+        preview = self.run_step(self.preview)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn(self.env["APPROVED_SHA256"], preview.stdout)
+        self.assert_stopped(self.run_step(self.verify), "lab file still exists")
+        result = self.run_step(self.remove)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.decoy.read_bytes(), b"outside the approved scope\n")
+        result = self.run_step(self.verify)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PASS: approved lab file is absent", result.stdout)
+
+    def test_scope_mismatch_and_drift_do_not_mutate(self):
+        self.assert_stopped(self.run_step(self.remove, APPROVED_DIR=str(self.work / "other")),
+                            "target is not the approved lab file")
+        self.assertTrue(self.target.exists())
+        self.target.write_bytes(b"changed after approval\n")
+        self.assert_stopped(self.run_step(self.remove), "checksum unavailable or changed")
+        self.assertEqual(self.target.read_bytes(), b"changed after approval\n")
+
+    def test_dangling_symlink_is_neither_deleted_nor_reported_absent(self):
+        self.target.rename(self.work / "original.txt")
+        self.target.symlink_to("missing.txt")
+        self.assert_stopped(self.run_step(self.remove), "target is not the approved lab file")
+        self.assertTrue(self.target.is_symlink())
+        self.assert_stopped(self.run_step(self.verify), "lab file still exists")
+
+    def test_failed_checksum_retrieval_cannot_hide_behind_matching_output(self):
+        stub = self.work / "sha256sum"
+        stub.write_text('#!/bin/sh\nprintf "%s  synthetic-run.txt\\n" "$APPROVED_SHA256"\nexit 1\n')
+        stub.chmod(0o700)
+        self.assert_stopped(self.run_step(self.remove, PATH=f"{self.work}:{os.defpath}"),
+                            "checksum unavailable or changed")
+        self.assertTrue(self.target.exists())
 
 
 class DocumentedSteps(unittest.TestCase):

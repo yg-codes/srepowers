@@ -17,7 +17,7 @@ trigger: |
   **Operator:** yan
   **Started:** 2026-06-01T10:00:00+09:00
   **Change Ticket:** CHG-4711
-  **Approved By:** lead approved prod-access at 2026-06-01T10:01:00+09:00; lead approved nginx-restart at 2026-06-01T10:03:00+09:00
+  **Approval Evidence:** prod-access approved lead 2026-06-01T10:01:00+09:00; nginx-restart approved lead 2026-06-01T10:03:00+09:00
   **Outcome:** in_progress
 
   ## Purpose and Applicability
@@ -188,7 +188,7 @@ assertions:
     value: failed
 
   - type: required_section
-    value: Approved By
+    value: Approval Evidence
 
   - type: required_section
     value: Outcome
@@ -227,7 +227,7 @@ golden_output: |
   **Operator:** yan
   **Started:** 2026-06-01T10:00:00+09:00
   **Change Ticket:** CHG-4711
-  **Approved By:** lead approved prod-access at 2026-06-01T10:01:00+09:00; lead approved nginx-restart at 2026-06-01T10:03:00+09:00
+  **Approval Evidence:** prod-access approved lead 2026-06-01T10:01:00+09:00; nginx-restart approved lead 2026-06-01T10:03:00+09:00
   **Outcome:** in_progress
 
   ## Purpose and Applicability
@@ -364,10 +364,8 @@ golden_output: |
   the error-log check has not run, so the change is not verified and this
   record stays open (no Ended time).
 
-  1. Restore the passwordless-sudo path on web01.example.com (cached
-     credential or the NOPASSWD rule for `journalctl`), then re-run Step 4.2.
-     It is a read-only check, so re-running it is safe.
-  2. Do not re-run Step 3.1 and do not loosen the pattern or time window to
-     obtain a pass. If Step 4.2 then reports errors, STOP and run the
-     Recovery Procedure under the approval already recorded for
-     `nginx-restart`.
+  1. Have the access owner resolve the journal read failure. Confirm current
+     production access for the exact target, then repeat only read-only Step 4.2.
+  2. Do not re-run Step 3.1 or loosen the check to obtain a pass. If Step 4.2
+     reports errors, STOP and investigate. Confirm any recovery decision and
+     its current authorization before acting.

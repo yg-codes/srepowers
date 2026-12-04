@@ -5,7 +5,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import re
 import textwrap
 import unittest
 
@@ -264,6 +263,8 @@ IRREVERSIBLE = IRREVERSIBLE.replace("medium / one web node is unavailable for th
 IRREVERSIBLE = IRREVERSIBLE.replace("**Recovery Type:** reversible", "**Recovery Type:** irreversible")
 IRREVERSIBLE = IRREVERSIBLE.replace("STOP: nginx-restart", "STOP: bucket-delete")
 
+ACCESS_APPROVAL = "prod-access approved lead 2026-06-01T10:01:00+09:00"
+RESTART_APPROVAL = "nginx-restart approved lead 2026-06-01T10:03:00+09:00"
 PASSED = "✅ observed value matches"
 ROWS = {"1.1": "passed (evidence: observed value matches)", "1.2": "passed (evidence: observed value matches)",
         "2.1": "passed (evidence: observed value matches)", "3.1": "passed (evidence: observed value matches)",
@@ -284,13 +285,14 @@ def set_rows(doc, rows):
 
 
 def record(results=None, rows=None, **extra):
-    """Turn RUNBOOK into a completed, approved execution record."""
+    """Turn RUNBOOK into an execution record with explicit defaults."""
     meta = "".join(f"**{k}:** {v}\n" for k, v in {
-        "Operator": "yan", "Started": "2026-06-01T10:00:00+09:00",
+        "Operator": "operator", "Started": "2026-06-01T10:00:00+09:00",
         "Ended": "2026-06-01T10:05:00+09:00", "Change Ticket": "CHG-4711",
-        "Approved By": "lead approved prod-access at 2026-06-01T10:01:00+09:00; lead approved nginx-restart at 2026-06-01T10:03:00+09:00",
+        "Outcome": "succeeded" if extra.get("Ended") != "" else "in_progress",
+        "Approval Evidence": f"{ACCESS_APPROVAL}; {RESTART_APPROVAL}",
         **extra,
-    }.items())
+    }.items() if v is not None)
     doc = RUNBOOK.replace("**Document:** runbook\n", "**Document:** execution record\n" + meta)
     results = {**{i: PASSED for i in ROWS}, "R1": "Not executed — not needed, the change verified", **(results or {})}
     for step_id, value in results.items():
@@ -324,7 +326,8 @@ class RunbookContractTests(unittest.TestCase):
 
     def test_flat_runbook_without_phases_is_valid_when_not_gated(self):
         flat = READ_ONLY.replace("### Phase 1: Pre-checks\n", "").replace("### Phase 4: Verification\n", "")
-        self.assert_valid(flat)
+        self.assert_invalid(flat, "declare **Success Check:**")
+        self.assert_valid(flat.replace("**Recovery Type:** read-only", "**Recovery Type:** read-only\n**Success Check:** 4.1"))
 
     def test_part_is_accepted_as_a_legacy_phase_alias(self):
         self.assert_valid(RUNBOOK.replace("### Phase 1: Pre-checks", "### Part 1: Pre-checks"))
@@ -457,8 +460,8 @@ class RunbookContractTests(unittest.TestCase):
         doc = doc.replace("- Step R1: pending", "- Step 6.1: pending")
         record_doc = doc.replace(
             "**Document:** runbook",
-            "**Document:** execution record\n**Operator:** yan\n**Started:** 2026-06-01T10:00:00+09:00\n"
-            "**Approved By:** lead approved prod-access at 10:01; lead approved nginx-restart at 10:03")
+            "**Document:** execution record\n**Operator:** operator\n**Started:** 2026-06-01T10:00:00+09:00\n"
+            f"**Outcome:** in_progress\n**Approval Evidence:** {ACCESS_APPROVAL}; {RESTART_APPROVAL}")
         # Turn the forward steps into a completed record so 6.1 is the only pending step.
         for step_id in ("1.1", "1.2", "2.1", "3.1", "4.1"):
             record_doc = re.sub(rf"(#### Step {step_id}:.*?^\*\*Result\*\*:)[^\n]*",
@@ -531,16 +534,13 @@ class RunbookContractTests(unittest.TestCase):
         rows = {i: "skipped (reason: not applicable)" for i in (*ROWS, "R1")}
         self.assert_invalid(record(results={i: "Not executed — skipped" for i in rows}, rows=rows,
                                    **{"Outcome": "succeeded"}),
-                            "Outcome succeeded requires at least one forward step passed")
+                            "Outcome succeeded requires Step 4.1 passed")
         # in_progress must not carry Ended.
         self.assert_invalid(record(**{"Outcome": "in_progress"}), "Outcome in_progress must not carry **Ended:**")
-        # succeeded contradicts an executed recovery step.
-        rows = {**{i: "passed (evidence: ok)" for i in ("1.1", "1.2", "2.1", "3.1")},
-                "4.1": "failed (evidence: no HTTP 200)", "R1": "passed (evidence: restored; PASS)"}
-        results = {i: P for i in ("1.1", "1.2", "2.1", "3.1")}
-        results["4.1"] = "❌ FAIL"; results["R1"] = "✅ restored, PASS"
-        self.assert_invalid(record(results=results, rows=rows, **{"Outcome": "succeeded"}),
-                            "Outcome succeeded contradicts a failed step")
+        # succeeded cannot hide a completed recovery even if all forward steps passed.
+        rows = {**ROWS, "R1": "passed (evidence: restored; PASS)"}
+        self.assert_invalid(record(results={"R1": "✅ restored, PASS"}, rows=rows),
+                            "Outcome succeeded requires recovery steps skipped")
         # aborted must resolve unknown steps first.
         rows = {**{i: "passed (evidence: ok)" for i in ("1.1", "1.2", "2.1")},
                 "3.1": "unknown (reason: session dropped)",
@@ -548,7 +548,71 @@ class RunbookContractTests(unittest.TestCase):
         results = {i: P for i in ("1.1", "1.2", "2.1")}
         results["3.1"] = "❓ Unknown"; results["4.1"] = "Not executed — skipped"; results["R1"] = "Not executed — skipped"
         self.assert_invalid(record(results=results, rows=rows, **{"Outcome": "aborted"}),
-                            "Outcome aborted must resolve every unknown step first")
+                            "unknown steps must be reconciled")
+
+    def test_pending_gate_requires_current_authorization_even_with_historical_approval(self):
+        pending = dict.fromkeys(("3.1", "4.1", "R1"), "pending")
+        doc = record(rows={**ROWS, **pending}, Ended="",
+                     results=dict.fromkeys(pending, "Pending — not yet executed"))
+        result = self.check(doc, "--next")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("Next candidate: Step 3.1", result.stdout)
+        self.assertIn("STOP: current operator approval: nginx-restart", result.stdout)
+
+    def test_conflicting_approval_decisions_fail_closed(self):
+        revoked = "nginx-restart revoked lead 2026-06-01T10:04:00+09:00"
+        for decisions in ((RESTART_APPROVAL, revoked), (revoked, RESTART_APPROVAL)):
+            with self.subTest(decisions=decisions):
+                self.assert_invalid(record(**{
+                    "Approval Evidence": "; ".join((ACCESS_APPROVAL, *decisions)),
+                }), "multiple approval decisions for nginx-restart")
+
+    def test_succeeded_requires_verified_forward_outcome_not_a_pre_check(self):
+        """Target identity alone does not prove a restart or its verification."""
+        rows = {"1.1": "passed (evidence: ok)", "1.2": "skipped (reason: n/a)", "2.1": "skipped (reason: n/a)",
+                "3.1": "skipped (reason: n/a)", "4.1": "skipped (reason: n/a)", "R1": "skipped (reason: n/a)"}
+        results = {"1.1": "✅ observed value matches",
+                   **{i: "Not executed — skipped" for i in ("1.2", "2.1", "3.1", "4.1", "R1")}}
+        self.assert_invalid(record(results=results, rows=rows),
+                            "Outcome succeeded requires Step 4.1 passed")
+        rows["4.1"] = "passed (evidence: HTTP 200)"
+        results["4.1"] = "✅ PASS: HTTP 200 on attempt 1"
+        self.assert_invalid(record(results=results, rows=rows),
+                            "Outcome succeeded requires Step 3.1 passed")
+        rows["3.1"] = "passed (evidence: restart completed)"
+        results["3.1"] = "✅ restart completed, exit code 0"
+        self.assert_valid(record(results=results, rows=rows))
+
+    def test_a_later_verification_pass_does_not_cover_a_skipped_check(self):
+        rows = {**ROWS, "4.1": "skipped (reason: endpoint not checked)",
+                "4.2": "passed (evidence: logs clean)", "R1": "skipped (reason: not triggered)"}
+        doc = record(results={"4.1": "Not executed — skipped"}, rows=rows)
+        second_check = ("#### Step 4.2: Check logs\n\n**Command**\n```bash\ntrue\n```\n\n"
+                        "**Expected**: clean logs\n\n**On Failure**: STOP\n\n**Result**: clean logs\n\n")
+        self.assert_invalid(doc.replace("## Recovery Procedure", second_check + "## Recovery Procedure"),
+                            "Outcome succeeded requires Step 4.1 passed")
+
+    def test_new_format_closed_record_requires_an_explicit_outcome(self):
+        """A record with Ended but no Outcome line is incomplete."""
+        rows = {**{i: "passed (evidence: ok)" for i in ("1.1", "1.2", "2.1", "3.1", "4.1")},
+                "R1": "skipped (reason: not needed)"}
+        results = {i: "✅ observed value matches" for i in rows}
+        results["R1"] = "Not executed — skipped"
+        self.assert_invalid(record(results=results, rows=rows, Outcome=None),
+                            "requires an explicit **Outcome:**")
+        self.assert_invalid(record(results=results, rows=rows, Outcome=None, Ended=""),
+                            "requires an explicit **Outcome:**")
+
+    def test_unknown_effect_blocks_terminal_closeout(self):
+        """An unresolved mutation remains open; do not lose the unknown row."""
+        rows = {"1.1": "passed (evidence: ok)", "1.2": "skipped (reason: aborted)", "2.1": "skipped (reason: aborted)",
+                "3.1": "unknown (reason: session dropped)", "4.1": "skipped (reason: aborted)",
+                "R1": "skipped (reason: aborted)"}
+        results = {"1.1": "✅ observed value matches", "3.1": "❓ Unknown — session dropped",
+                   **{i: "Not executed — skipped" for i in ("1.2", "2.1", "4.1", "R1")}}
+        self.assert_invalid(record(results=results, rows=rows, Outcome="failed"),
+                            "unknown steps must be reconciled")
+        self.assert_valid(record(results=results, rows=rows, Ended=""))
 
     def test_hidden_gates_in_html_comments_do_not_satisfy_the_contract(self):
         hidden = RUNBOOK.replace(
@@ -563,24 +627,27 @@ class RunbookContractTests(unittest.TestCase):
         rows = dict(ROWS)
         rows["4.1"] = "blocked (reason: waiting for Step 3.1)"
         rows["R1"] = "blocked (reason: waiting for Step 3.1)"
-        doc = record(results={"4.1": "Not executed — blocked", "R1": "Not executed — blocked"}, rows=rows)
-        doc = doc.replace("- Step 3.1: passed (evidence: observed value matches)",
-                          "- Step 3.1: unknown (reason: SSH dropped mid-restart)")
-        doc = doc.replace("**Result**: ✅ observed value matches", "**Result**: ❓ Unknown — session dropped", 1)
-        approved = doc.replace("; lead approved nginx-restart at 2026-06-01T10:03:00+09:00", "")
-        self.assert_invalid(approved, "Step 3.1 was attempted without recorded approval for nginx-restart")
+        rows["3.1"] = "unknown (reason: SSH dropped mid-restart)"
+        doc = record(results={"3.1": "❓ Unknown — session dropped", "4.1": "Not executed — blocked",
+                              "R1": "Not executed — blocked"}, rows=rows, Ended="")
+        self.assert_valid(doc)
+        self.assert_invalid(doc.replace(f"; {RESTART_APPROVAL}", ""),
+                            "Step 3.1 was attempted without recorded approval for nginx-restart")
 
     def test_recorded_denial_is_not_approval(self):
-        for wording in ("Not approved for nginx-restart",
-                        "nginx-restart denied",
-                        "awaiting approval for nginx-restart",
-                        "see nginx-restart in the ticket",
-                        "nginx-restart"):
-            with self.subTest(wording=wording):
-                self.assert_invalid(record(**{"Approved By": f"lead approved prod-access at 10:01; {wording}"}),
-                                    "executed without recorded approval for nginx-restart")
-        self.assert_valid(record(**{"Approved By": "lead approved prod-access at 2026-06-01T10:01:00+09:00; "
-                                                   "nginx-restart was approved by lead at 2026-06-01T10:03:00+09:00"}))
+        for decision in ("denied", "revoked"):
+            with self.subTest(decision=decision):
+                self.assert_invalid(record(**{
+                    "Approval Evidence": f"{ACCESS_APPROVAL}; {RESTART_APPROVAL.replace('approved', decision)}",
+                }), "executed without recorded approval for nginx-restart")
+
+    def test_approval_evidence_rejects_prose_and_incomplete_entries(self):
+        for entry in ("nginx-restart", "nginx-restart denied", "awaiting approval for nginx-restart",
+                      "lead approved nginx-restart at 10:03", "nginx-restart approved 2026-06-01T10:03:00+09:00",
+                      RESTART_APPROVAL.removesuffix("+09:00"), RESTART_APPROVAL.replace("06-01", "06-31")):
+            with self.subTest(entry=entry):
+                self.assert_invalid(record(**{"Approval Evidence": f"{ACCESS_APPROVAL}; {entry}"}),
+                                    "invalid Approval Evidence")
 
     def test_irreversible_runbook_needs_execution_gate_and_recovery_section(self):
         self.assert_valid(IRREVERSIBLE)
@@ -630,7 +697,7 @@ class RunbookContractTests(unittest.TestCase):
         self.assert_invalid(record().replace("- Step R1:", "- Step R1 is"), "invalid Completion Summary row")
 
     def test_record_statuses_need_evidence_or_reasons(self):
-        self.assert_invalid(record(Ended=""), "requires **Ended:**")
+        self.assert_invalid(record(Ended="", Outcome="succeeded"), "requires **Ended:**")
         self.assert_invalid(set_rows(record(), {**ROWS, "R1": "skipped"}), "R1 is skipped and needs a reason")
         self.assert_invalid(set_rows(record(), {**ROWS, "R1": "blocked (evidence: x)"}), "R1 is blocked and needs a reason")
         self.assert_invalid(set_rows(record(), {**ROWS, "R1": "failed"}), "R1 is failed and needs evidence")
@@ -647,7 +714,7 @@ class RunbookContractTests(unittest.TestCase):
         self.assertNotIn("Next candidate", result.stdout)
 
     def test_executing_a_gated_step_requires_recorded_approval(self):
-        approved = record().replace("; lead approved nginx-restart at 2026-06-01T10:03:00+09:00", "")
+        approved = record(**{"Approval Evidence": ACCESS_APPROVAL})
         self.assert_invalid(approved, "Step 3.1 was executed without recorded approval for nginx-restart")
 
     def test_hierarchy_numbering_and_fences_are_checked(self):
@@ -690,12 +757,25 @@ class RunbookContractTests(unittest.TestCase):
         self.assertIn("STOP: Step 4.1 failed", result.stdout)
         self.assertIn("Step R1 (recovery) runs only on the approved recovery decision", result.stdout)
         self.assertNotIn("Next candidate", result.stdout)
-        self.assertNotIn("reconcile", result.stdout)
+        self.assertNotIn("STOP: reconcile Step", result.stdout)
+
+    def test_next_does_not_suggest_forward_work_past_an_unresolved_step(self):
+        for status, detail in (("failed", "evidence: check failed"),
+                               ("unknown", "reason: exit status lost"),
+                               ("blocked", "reason: prerequisite missing")):
+            with self.subTest(status=status):
+                rows = {**ROWS, "3.1": f"{status} ({detail})", "4.1": "pending", "R1": "pending"}
+                doc = record(rows=rows, Ended="", results={"3.1": detail, "4.1": "Pending — not yet executed",
+                                                           "R1": "Pending — not yet executed"})
+                result = self.check(doc, "--next")
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("Step 3.1", result.stdout)
+                self.assertNotIn("Next candidate", result.stdout)
 
     def test_next_on_a_pending_record_names_the_first_step_and_its_gate(self):
         rows = {i: "pending" for i in ("1.1", "1.2", "2.1", "3.1", "4.1", "R1")}
         doc = record(results={i: "Pending — not yet executed" for i in (*ROWS, "R1")}, rows=rows,
-                     Ended="", **{"Approved By": ""})
+                     Ended="", **{"Approval Evidence": None})
         result = self.check(doc, "--next")
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn("Next candidate: Step 1.1", result.stdout)
@@ -706,7 +786,8 @@ class RunbookContractTests(unittest.TestCase):
     def test_next_on_a_complete_record_exits_zero(self):
         result = self.check(record(), "--next")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("No pending step", result.stdout)
+        self.assertIn("Record is closed (Outcome succeeded)", result.stdout)
+        self.assertNotIn("Next candidate", result.stdout)
 
 
 class GoldenFixturesTests(unittest.TestCase):

@@ -43,7 +43,14 @@ for outcome in in_progress succeeded recovered aborted failed; do
   require -- "\`$outcome\`" "$SKILL" || errors=$((errors + 1))
 done
 require -- 'HTML comments are invisible structure' "$SKILL" || errors=$((errors + 1))
-require -- "Denials and" "$SKILL" || errors=$((errors + 1))
+require -- 'audit history, not current authorization' "$SKILL" || errors=$((errors + 1))
+require -- 'at most one unambiguous entry' "$SKILL" || errors=$((errors + 1))
+require -- 'Success Check' "$SKILL" || errors=$((errors + 1))
+refuse -- 'Approved By' "$SKILL" || errors=$((errors + 1))
+refuse -- 'Approved By' "$README" || errors=$((errors + 1))
+for fixture in "$FIXTURES"/*.yaml; do
+  refuse -- 'Approved By' "$fixture" || errors=$((errors + 1))
+done
 require -- "closed as" "$SKILL" || errors=$((errors + 1))
 require -- '--output json' "$SKILL" || errors=$((errors + 1))
 for type in read-only reversible recoverable irreversible; do

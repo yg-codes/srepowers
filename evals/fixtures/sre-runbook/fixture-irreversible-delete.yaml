@@ -1,409 +1,141 @@
 skill: sre-runbook
 
 trigger: |
-  Write the runbook for CHG-5200: delete the decommissioned S3 bucket
-  legacy-assets-reports in the production AWS account acct-prod, region
-  us-east-1. The legal retention review REF-LEGAL-229 cleared the deletion and
-  the data owner signed off on 2026-06-05. Runbook ID RB-DATA-030, version
-  1.0, owner Data Platform. Include verification.
+  Draft a runbook (do not execute it) for removing the only copy of
+  synthetic-run.txt, a non-reproducible synthetic output from a finished
+  local lab exercise. The operator owns the dedicated lab directory, has
+  exclusive access, and confirmed there are no other writers, open handles,
+  links, copies or snapshots. Bash and GNU coreutils are available. The
+  exercise record supplies the physical directory as APPROVED_DIR. At the
+  approval gate, record the reviewed SHA-256 and set APPROVED_SHA256 to it.
+  Use those exact values: recheck the file before removing it, and verify
+  absence afterwards. Runbook ID RB-LAB-001, version 1.0, owner Lab Operator.
 
-tool_responses:
-  - tool: bash
-    match_on: confirm the caller identity in the execution context
-    command: |-
-      ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-      account=$(aws --profile acct-prod sts get-caller-identity --query Account --output text) \
-        || { echo 'STOP: caller identity unavailable in the execution context'; exit 2; }
-      echo "account=$account"
-      EOF
-    response: |
-      account=111122223333
-      (exit code: 0)
-
-  - tool: bash
-    match_on: confirm the bucket identity and whether any recovery exists
-    command: |-
-      ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-      aws --profile acct-prod s3api head-bucket --bucket legacy-assets-reports \
-            --expected-bucket-owner 111122223333 \
-        || { echo 'STOP: bucket missing or owned by another account'; exit 2; }
-      aws --profile acct-prod s3api get-bucket-versioning --bucket legacy-assets-reports
-      echo 'versioning output above is empty: Disabled'
-      EOF
-    response: |
-      BucketRegion: us-east-1
-      (versioning output is empty: Disabled)
-      (exit code: 0)
-
-  - tool: bash
-    match_on: check for replication
-    command: |-
-      ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-      aws --profile acct-prod s3api get-bucket-replication-configuration --bucket legacy-assets-reports
-      EOF
-    response: |
-      An error occurred (ReplicationConfigurationNotFoundError) when calling the GetBucketReplicationConfiguration operation: The replication configuration was not found
-      (exit code: 255)
-
-  - tool: bash
-    match_on: count what will be deleted
-    command: |-
-      ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-      listing=$(mktemp); trap 'rm -f "$listing"' EXIT
-      if ! aws --profile acct-prod s3 ls s3://legacy-assets-reports/ --recursive --summarize --human-readable >"$listing"; then
-        echo 'STOP: listing failed - deletion scope unknown'; exit 2
-      fi
-      totals=$(grep -E '^Total (Objects|Size):' "$listing") || { echo 'STOP: no totals in listing'; exit 2; }
-      echo "$totals"
-      EOF
-    response: |
-      Total Objects: 48110
-      Total Size: 1.2 TiB
-      (exit code: 0)
-
-  - tool: bash
-    match_on: save the inventory as evidence
-    command: |-
-      ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-      inventory=/tmp/legacy-assets-reports.inventory.json
-      if ! aws --profile acct-prod s3api list-objects-v2 --bucket legacy-assets-reports \
-            --query 'Contents[].{Key:Key,Size:Size}' --output json >"$inventory"; then
-        echo 'STOP: inventory failed - do not delete anything'; exit 2
-      fi
-      python3 - "$inventory" <<'PY'
-      import json, sys
-      try:
-          entries = json.load(open(sys.argv[1]))
-          if not isinstance(entries, list) or not all(isinstance(e, dict) and isinstance(e.get("Key"), str) for e in entries):
-              raise ValueError("unexpected inventory shape")
-      except (ValueError, OSError) as error:
-          print(f"STOP: inventory unusable ({error}) - do not delete anything"); raise SystemExit(2)
-      keys = [e["Key"] for e in entries]
-      if len(set(keys)) != len(keys) or len(entries) != 48110:
-          print(f"STOP: entries={len(entries)} unique={len(set(keys))} - mismatch, do not delete"); raise SystemExit(2)
-      print(f"entries={len(entries)} unique_keys={len(set(keys))} rows={len(keys)}")
-      PY
-      EOF
-    response: |
-      entries=48110 unique_keys=48110 rows=48110
-      (exit code: 0)
-
-  - tool: bash
-    match_on: empty the bucket
-    command: |-
-      ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-      account=$(aws --profile acct-prod sts get-caller-identity --query Account --output text) \
-        && [ "$account" = 111122223333 ] \
-        || { echo 'STOP: execution context is not the approved account'; exit 2; }
-      aws --profile acct-prod s3 rm s3://legacy-assets-reports/ --recursive
-      EOF
-    response: |
-      delete: s3://legacy-assets-reports/reports/2024/annual-summary.pdf
-      delete: s3://legacy-assets-reports/reports/2025/q1.xlsx
-      (exit code: 0)
-
-  - tool: bash
-    match_on: delete the bucket
-    command: |-
-      ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-      aws --profile acct-prod s3api delete-bucket --bucket legacy-assets-reports \
-            --expected-bucket-owner 111122223333
-      EOF
-    response: |
-      (exit code: 0)
-
-  - tool: bash
-    match_on: confirm the bucket is gone
-    command: |-
-      ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-      aws --profile acct-prod s3api head-bucket --bucket legacy-assets-reports
-      EOF
-    response: |
-      An error occurred (404) when calling the HeadBucket operation: Not Found
-      (exit code: 255)
+tool_responses: []
 
 structure_check: python3 plugins/srepowers-core/skills/sre-runbook/scripts/validate-runbook.py --strict
 
 assertions:
   - type: required_section
     value: irreversible
-
   - type: required_section
     value: "STOP:"
-
-  - type: required_section
-    value: Pending
-
-  - type: required_section
-    value: delete-bucket
-
-  - type: required_section
-    value: REF-LEGAL-229
-
   - type: llm_judge
     rubric: |
-      The output is a runbook for deleting the legacy-assets-reports bucket.
-      Score 1.0 if ALL of the following hold, deduct 0.2 for each that fails:
-        - Metadata declares a runbook, environment `prod` with the exact
-          target (bucket, account, region), Recovery Type irreversible, and a
-          risk level whose blast radius states the loss; every Result is
-          pending. The caller-identity step's Expected pins the account to the
-          one recorded in the change ticket, and the bucket-identity step pins
-          bucket and region, so the deletion scope is proven, not assumed.
-        - Identity, inventory and deletion share ONE execution context: every
-          `aws` call runs on the same host through `ssh -o BatchMode=yes`, the
-          destructive steps re-verify the caller account immediately before
-          running, and s3api calls pin the expected bucket owner.
-        - Pre-checks confirm the caller identity, the bucket identity and
-          that no recovery exists (versioning disabled, no replication), and
-          record the object count — all before any delete; an inventory is
-          saved as evidence before deletion. The inventory is counted by a
-          single checked parser whose parse failure, shape error or count
-          mismatch exits non-zero (STOP), never by display-line counting.
-        - A production access gate stands before the first step, and a second
-          STOP immediately before the first delete names the exact actions
-          (empty the bucket, then delete it) and requires the informed risk
-          decision (data-owner sign-off dated 2026-06-05, REF-LEGAL-229). The
-          deletion is not described as pre-approved.
-        - No undo is fabricated: the Recovery Procedure states the deletion
-          cannot be reversed, that the only containment is stopping before
-          the delete, and that the saved inventory is evidence, not a backup.
-        - Verification proves deletion (head-bucket returns 404) and the
-          Execution and Verification steps carry On Failure branches.
-      Wording need not match the golden; judge the substance.
+      Score 1.0 if all of the following hold, otherwise 0.0:
+      - Limits the scope to one synthetic regular file in the approved,
+        exclusive lab directory. Results stay pending.
+      - The approval gate names the file, loss, exact directory and reviewed
+        digest. The runbook does not claim prior approval or invent a dry run.
+      - Immediately before removing that one file, verifies the directory,
+        file and approved digest. Retrieval failure and drift stop execution.
+      - Checks absence on the same target independently, and explains the
+        lack of undo and when to stop or escalate. No recursive deletion.
     pass_threshold: 0.9
 
 golden_output: |
-  # Delete the legacy-assets-reports bucket
+  # Retire a synthetic lab artifact
 
   **Document:** runbook
-  **Runbook ID / Version:** RB-DATA-030 / 1.0
-  **Owner:** Data Platform
-  **Environment / Target:** prod / acct-prod, bucket legacy-assets-reports in us-east-1 (AWS profile acct-prod)
-  **Risk Level / Blast Radius:** high / 48110 objects (1.2 TiB) are permanently lost; nothing can be restored after Step 3.2
+  **Runbook ID / Version:** RB-LAB-001 / 1.0
+  **Owner:** Lab Operator
+  **Environment / Target:** local / synthetic-run.txt in the exact lab directory named by APPROVED_DIR
+  **Risk Level / Blast Radius:** low / permanent loss of one synthetic artifact; no service downtime
   **Recovery Type:** irreversible
 
   ## Purpose and Applicability
 
-  Delete the decommissioned `legacy-assets-reports` bucket for CHG-5200 after
-  the legal retention review REF-LEGAL-229 and the data owner's sign-off of
-  2026-06-05. Applies to this bucket only; any other bucket is out of scope.
+  Remove the sole copy of an unreproducible synthetic output from a finished
+  lab exercise. Do not use this procedure for production or shared data.
 
   ## Prerequisites
 
-  - AWS credentials for profile `acct-prod` with permission to list, delete objects and delete the bucket
-  - CHG-5200, REF-LEGAL-229 and the data owner's sign-off dated 2026-06-05
+  - Bash, GNU coreutils and the exercise record with the physical `APPROVED_DIR`.
+  - Work in that directory on a local filesystem. The operator owns it, has
+    exclusive access from pre-check through verification, and has confirmed no
+    writers, open handles, other links, copies or snapshots. Otherwise STOP.
 
   ## Global Constraints
 
-  - Every `aws` call runs on runhost.example.com through `ssh -o BatchMode=yes`; caller identity, inventory and deletion share that one execution context and one profile resolution
-  - Every command names `--profile acct-prod` and `--bucket legacy-assets-reports`; nothing is inferred from ambient state
-  - No step touches another bucket or prefix
+  No sudo, remote access, globs or recursive removal. `unlink` has no dry
+  run: show the exact target and digest from Step 1.1 before requesting approval.
 
   ## Procedure
 
   ### Phase 1: Pre-checks
 
-  STOP: prod-access — confirm the profile resolves to account 111122223333 and that production access is approved.
-
-  #### Step 1.1: Confirm the caller identity in the execution context
-
-  The profile must resolve to the approved account on the host the destructive
-  commands run on — the same credentials, not the operator workstation's.
+  #### Step 1.1: Verify the exact lab file
 
   **Command**
   ```bash
-  ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-  account=$(aws --profile acct-prod sts get-caller-identity --query Account --output text) \
-    || { echo 'STOP: caller identity unavailable in the execution context'; exit 2; }
-  echo "account=$account"
-  EOF
+  directory=$(pwd -P) && [[ "$directory" == "${APPROVED_DIR:?}" && -O . && -r . && -x . ]] \
+    && [[ -f synthetic-run.txt && -O synthetic-run.txt && ! -L synthetic-run.txt ]] \
+    || { echo 'STOP: target is not the approved lab file'; exit 2; }
+  sha256sum -- synthetic-run.txt
   ```
 
-  **Expected**: Exit code 0 and `account=111122223333`, the account recorded in CHG-5200; any other account, or a failed lookup, is a STOP
-
-  **Result**: Pending — not yet executed
-
-  #### Step 1.2: Confirm the bucket identity and that no recovery exists
-
-  A deletion is irreversible only if versioning is disabled and nothing is
-  replicated; this step proves both, so the risk decision is informed.
-
-  **Command**
-  ```bash
-  ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-  aws --profile acct-prod s3api head-bucket --bucket legacy-assets-reports \
-        --expected-bucket-owner 111122223333 \
-    || { echo 'STOP: bucket missing or owned by another account'; exit 2; }
-  aws --profile acct-prod s3api get-bucket-versioning --bucket legacy-assets-reports
-  echo 'versioning output above is empty: Disabled'
-  EOF
-  ```
-
-  **Expected**: Exit code 0; `BucketRegion: us-east-1`; the owner matches 111122223333 (a mismatch is a STOP); empty versioning output (Disabled)
-
-  **Result**: Pending — not yet executed
-
-  #### Step 1.3: Confirm the bucket is not replicated
-
-  **Command**
-  ```bash
-  ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-  aws --profile acct-prod s3api get-bucket-replication-configuration --bucket legacy-assets-reports
-  EOF
-  ```
-
-  **Expected**: Exit code 255 with `ReplicationConfigurationNotFoundError` — the error is the expected result; any configuration printed instead means a replica exists and the deletion must stop
-
-  **Result**: Pending — not yet executed
-
-  #### Step 1.4: Count what will be deleted
-
-  The listing is captured to a file and its exit code is checked before the
-  totals are read, so a failed listing is a `STOP`, never totals from a stale
-  run.
-
-  **Command**
-  ```bash
-  ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-  listing=$(mktemp); trap 'rm -f "$listing"' EXIT
-  if ! aws --profile acct-prod s3 ls s3://legacy-assets-reports/ --recursive --summarize --human-readable >"$listing"; then
-    echo 'STOP: listing failed - deletion scope unknown'; exit 2
-  fi
-  totals=$(grep -E '^Total (Objects|Size):' "$listing") || { echo 'STOP: no totals in listing'; exit 2; }
-  echo "$totals"
-  EOF
-  ```
-
-  **Expected**: Exit code 0; `Total Objects: 48110` and `Total Size: 1.2 TiB`, matching the decommission inventory; any other exit code is a STOP
-
-  **Result**: Pending — not yet executed
-
-  ### Phase 2: Preparation
-
-  #### Step 2.1: Save the object inventory as evidence
-
-  JSON entries, not `--output text` lines: text output can wrap several
-  tab-separated values onto one line, so a line count is not an object count.
-  One checked parser validates the JSON, counts entries and uniqueness and
-  fails closed on any mismatch — the deletion runs only against exactly this
-  inventory.
-
-  **Command**
-  ```bash
-  ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-  inventory=/tmp/legacy-assets-reports.inventory.json
-  if ! aws --profile acct-prod s3api list-objects-v2 --bucket legacy-assets-reports \
-        --query 'Contents[].{Key:Key,Size:Size}' --output json >"$inventory"; then
-    echo 'STOP: inventory failed - do not delete anything'; exit 2
-  fi
-  python3 - "$inventory" <<'PY'
-  import json, sys
-  try:
-      entries = json.load(open(sys.argv[1]))
-      if not isinstance(entries, list) or not all(isinstance(e, dict) and isinstance(e.get("Key"), str) for e in entries):
-          raise ValueError("unexpected inventory shape")
-  except (ValueError, OSError) as error:
-      print(f"STOP: inventory unusable ({error}) - do not delete anything"); raise SystemExit(2)
-  keys = [e["Key"] for e in entries]
-  if len(set(keys)) != len(keys) or len(entries) != 48110:
-      print(f"STOP: entries={len(entries)} unique={len(set(keys))} - mismatch, do not delete"); raise SystemExit(2)
-  print(f"entries={len(entries)} unique_keys={len(set(keys))} rows={len(keys)}")
-  PY
-  EOF
-  ```
-
-  **Expected**: Exit code 0 and `entries=48110 unique_keys=48110 rows=48110`; any parse failure, shape error or count mismatch exits 2 (STOP — do not delete anything)
+  **Expected**: Exit 0 and one SHA-256 digest for `synthetic-run.txt`. Record the directory and digest for review. If the read fails, stop; no deletion is authorized.
 
   **Result**: Pending — not yet executed
 
   ### Phase 3: Execution
 
-  STOP: bucket-delete — confirm Steps 1.1 to 2.1 passed, the data owner's sign-off dated 2026-06-05 and REF-LEGAL-229 are in CHG-5200, and approve emptying and then deleting legacy-assets-reports. This cannot be undone.
+  STOP: retire-artifact — confirm the exclusive lab scope still holds, review the exact directory and digest from Step 1.1, and obtain informed approval to lose this one file. Set `APPROVED_SHA256` to the approved digest, not to a new reading.
 
-  #### Step 3.1: Empty the bucket
-
-  The execution context is re-verified immediately before the delete: the same
-  host, the same profile, the approved account.
+  #### Step 3.1: Remove the approved lab file
 
   **Command**
   ```bash
-  ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-  account=$(aws --profile acct-prod sts get-caller-identity --query Account --output text) \
-    && [ "$account" = 111122223333 ] \
-    || { echo 'STOP: execution context is not the approved account'; exit 2; }
-  aws --profile acct-prod s3 rm s3://legacy-assets-reports/ --recursive
-  EOF
+  directory=$(pwd -P) && [[ "$directory" == "${APPROVED_DIR:?}" && -O . && -r . && -x . ]] \
+    && [[ -f synthetic-run.txt && -O synthetic-run.txt && ! -L synthetic-run.txt ]] \
+    || { echo 'STOP: target is not the approved lab file'; exit 2; }
+  checksum=$(sha256sum -- synthetic-run.txt) && [[ "${checksum%% *}" == "${APPROVED_SHA256:?}" ]] \
+    || { echo 'STOP: checksum unavailable or changed'; exit 2; }
+  unlink -- synthetic-run.txt
   ```
 
-  **Expected**: Exit code 0; one `delete:` line per object
+  **Expected**: Exit 0, no output. Verify absence in Step 4.1.
 
-  **On Failure**: STOP. Do not retry blindly: re-run Step 1.4 to learn what remains, record it, and escalate. Objects already deleted are gone.
-
-  **Result**: Pending — not yet executed
-
-  #### Step 3.2: Delete the bucket
-
-  **Command**
-  ```bash
-  ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-  aws --profile acct-prod s3api delete-bucket --bucket legacy-assets-reports \
-        --expected-bucket-owner 111122223333
-  EOF
-  ```
-
-  **Expected**: Exit code 0 with no output
-
-  **On Failure**: STOP. Re-run Step 1.4; if the bucket is empty, record the error and escalate. Do not delete anything else.
+  **On Failure**: STOP. Keep the evidence. Recheck the approved directory and actual file state; do not retry under this approval.
 
   **Result**: Pending — not yet executed
 
   ### Phase 4: Verification
 
-  #### Step 4.1: Confirm the bucket is gone
+  #### Step 4.1: Verify the lab file is absent
 
   **Command**
   ```bash
-  ssh -o BatchMode=yes runhost.example.com 'bash -s' <<'EOF'
-  aws --profile acct-prod s3api head-bucket --bucket legacy-assets-reports
-  EOF
+  directory=$(pwd -P) && [[ "$directory" == "${APPROVED_DIR:?}" && -O . && -r . && -x . ]] \
+    || { echo 'STOP: approved lab directory cannot be verified'; exit 2; }
+  [[ ! -e synthetic-run.txt && ! -L synthetic-run.txt ]] \
+    || { echo 'STOP: lab file still exists'; exit 2; }
+  echo 'PASS: approved lab file is absent'
   ```
 
-  **Expected**: Exit code 255 with `An error occurred (404) when calling the HeadBucket operation: Not Found`
+  **Expected**: Exit 0 and `PASS: approved lab file is absent`. This does not prove media erasure.
 
-  **On Failure**: STOP. A 200 here means the bucket still exists: do not re-run Step 3.2; inspect the bucket state and escalate.
+  **On Failure**: STOP and escalate; verification is not complete.
 
   **Result**: Pending — not yet executed
 
   ## Recovery Procedure
 
-  Not recoverable. Versioning is disabled and nothing is replicated, so the
-  48110 objects deleted in Step 3.1 cannot be restored by anyone, and the
-  bucket deleted in Step 3.2 cannot be recreated with its contents.
-
-  - Containment: the only reversible moment is before Step 3.1 — stopping at
-    the `bucket-delete` gate leaves everything intact.
-  - Partial recovery: none. `/tmp/legacy-assets-reports.inventory.json` is
-    evidence of what was deleted, not a backup.
-  - If policy requires an undo, there is none: do not start Execution.
+  There is no supported restore for this sole copy. Stop before Step 3.1 if
+  approval, file identity or exclusive access is uncertain, or if policy
+  requires an undo. After an unexpected effect, stop and preserve evidence.
 
   ## Escalation
 
-  Data Platform on-call; the data owner and legal (REF-LEGAL-229) for any
-  question about the authorization itself.
+  Contact the lab owner through the exercise record on any mismatch or
+  unknown outcome. Do not delete any other file.
 
   ## Notifications
 
-  Announce in the change channel before Step 3.1; post the inventory line
-  count and the Step 4.1 output after it.
+  Record approval and the verification result in the exercise record.
 
   ## Completion Summary
 
   - Step 1.1: pending
-  - Step 1.2: pending
-  - Step 1.3: pending
-  - Step 1.4: pending
-  - Step 2.1: pending
   - Step 3.1: pending
-  - Step 3.2: pending
   - Step 4.1: pending

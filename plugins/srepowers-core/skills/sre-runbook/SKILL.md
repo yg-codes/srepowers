@@ -227,20 +227,30 @@ STOP: [action-gate label] — [checks to confirm] and approve [the exact action,
 - Step R1: pending
 ````
 
-An execution record adds `**Operator:**`, `**Started:**`, `**Change Ticket:**`
-and `**Approved By:**` (who approved which gate, when). While it runs it also
-carries `**Outcome:** in_progress`, and one of these closes it:
+An execution record adds `**Operator:**`, `**Started:**` and `**Outcome:**`.
+Include `**Change Ticket:**` when applicable and `**Approval Evidence:**` for
+attempted gated steps. Resolve `**Environment / Target:**` to one environment
+and the exact target, without placeholders.
 
 | `**Outcome:**` | Meaning | Requires |
 |---|---|---|
-| `in_progress` | Execution ongoing | `**Started:**`; no close |
-| `succeeded` | Intended outcome verified | Every step `passed`/`skipped`; no failed step; `**Ended:**` |
-| `recovered` | Operation failed; recovery executed and verified | At least one `failed` step, its recovery step `passed`; the failed evidence stays; `**Ended:**` |
-| `aborted` | Intentionally terminated before completion | `**Ended:**` |
-| `failed` | Terminated unsuccessfully | `**Ended:**` |
+| `in_progress` | Execution or reconciliation ongoing | No `**Ended:**` |
+| `succeeded` | Intended outcome verified | Required action and verification steps `passed`; recovery `skipped`; no failed row |
+| `recovered` | Forward operation failed; recovery verified | A failed forward step and passed recovery steps, including post-recovery verification |
+| `aborted` | Intentionally terminated | Record why and retain any failed evidence |
+| `failed` | Terminated unsuccessfully | At least one `failed` step; preserve failure evidence |
 
-Its `**Environment / Target:**` holds exactly one environment
-and the resolved target — no placeholders.
+Every terminal outcome requires `**Ended:**`. Reconcile `unknown` effects
+first and record a disposition for every unexecuted step; do not rewrite a
+failed step as skipped. A skipped step must record why it did not run.
+
+For success, all steps in the Verification phase must pass. If there is no
+Verification phase, declare `**Success Check:** <step ID>` in the runbook
+and carry it unchanged into the record. Name the step that independently
+checks the intended result, not an identity check or other prerequisite.
+For mutations, steps in the Execution phase must also pass. In a flat
+mutating procedure put the success check last and require the preceding
+steps to pass.
 
 ## Step Anatomy
 
@@ -281,16 +291,26 @@ STOP: nginx-restart — confirm Steps 1.1 to 2.1 passed and approve restarting n
 - One label per gate (`[A-Za-z][A-Za-z0-9_-]*`, unique in the document), the
   checks to confirm, and the exact action to approve — including whether
   recovery is covered by the same approval.
-- The approver sees the target and the action; the record later cites the
-  label in `**Approved By:**`. Approval is an explicit affirmative tied to
-  the label — `approved <label> …` or `<label> … approved`. Denials and
-  pending states (`nginx-restart denied`, `awaiting approval for X`, a bare
-  label mention) are not approval and must not be written as if they were.
-- The reusable runbook never says a gate is already approved.
+- Obtain current approval for the exact target and action before crossing
+  each gate. Do not put approval into the reusable runbook.
+- In `**Approval Evidence:**`, record `<gate> <decision> <actor-id> <timestamp>`
+  entries separated by semicolons. Use `approved`, `denied` or `revoked` and a
+  timestamp with seconds and an offset, e.g.:
+
+  ```text
+  **Approval Evidence:** prod-access approved sre-lead 2026-06-01T10:01:00+09:00; nginx-restart approved sre-lead 2026-06-01T10:03:00+09:00
+  ```
+
+  Each gate has at most one unambiguous entry. Only `approved` satisfies the
+  recorded-evidence check for an attempt. If decisions conflict, STOP and
+  reconcile with the source; preserve the decision history there. Leave this
+  field out if there are no decisions to record. It is not proof of current
+  authorization, even when the structure checker accepts it.
 
 | Excuse | Reality |
 |---|---|
 | "The ticket approved the change" | A ticket authorizes work; the gate confirms the exact target and action at execution time. |
+| "It was approved earlier in this record" | Recorded evidence is history; each gated step needs a current decision when it is attempted. |
 | "It is only a restart" | A restart is an action with its own blast radius; approval of the configuration change does not cover it. |
 | "Pre-checks are read-only, no gate needed" | Production reads are production access; policy gates them the same way. |
 | "The operator said continue" | "Continue" names neither a target nor an action; ask for the gate by label. |
@@ -410,14 +430,16 @@ One status row per step under `## Completion Summary`, in step order:
 | `skipped` | Not executed by decision; not applicable | `reason:` |
 | `unknown` | Attempted or interrupted; the outcome was not observed | `reason:` — reconcile before any retry |
 
-A record is complete only when every row is `passed` or `skipped`. Steps
-after a failure are `blocked`, not `pending`.
+A record is closed only with a terminal `**Outcome:**`. Steps after a
+failure are `blocked`, not `pending`; before closeout, reconcile every
+`unknown` row and record a disposition (`skipped` with its reason, or `failed`)
+for each step that never ran.
 
 After a failure the record also says what happens next: the cause to resolve,
 which step may then be re-run (read-only checks only), and what must not be
 re-run or loosened — no repeated mutation, no relaxed threshold, pattern or
-time window. The record stays open, with no `**Ended:**`, until every step is
-`passed` or `skipped`. Put it in a `## Next action` section after the
+time window. The record stays `in_progress`, with no `**Ended:**`, until the
+outcome is decided. Put it in a `## Next action` section after the
 Completion Summary.
 
 ## Resume
@@ -433,19 +455,20 @@ Completion Summary.
   recovery step never runs because it is the next pending line: on a healthy
   run it is closed as `skipped`; after a failed forward step it runs only on
   the approved recovery decision, named by the STOP.
-- Re-verify the resolved target and environment, and that each recorded
-  approval still covers the same action. A missing gate or unreconciled state
-  means STOP. A `failed` or `unknown` step must also show that its attempt
-  was authorized: a passed, failed or unknown step behind a gate needs its
-  label recorded in `**Approved By:**`.
+- Re-verify the resolved target and environment. Recorded `**Approval
+  Evidence:**` is audit history, not current authorization: before any gated
+  step is attempted or re-attempted, obtain and record a current decision for
+  that exact gate. A missing gate or unreconciled state means STOP, and a
+  passed, failed or unknown step behind a gate needs an `approved` entry as
+  evidence that its attempt was authorized.
 - Read-only checks may be re-run; mutations may not.
 - Reconciliation is written into the record itself — the step's Result and
   its status row carry the evidence — not into a separate report.
 - `validate-runbook.py RECORD --next` lists the next candidate step and the
-  STOPs still owed (unknown, failed or blocked steps; gates without recorded
-  approval; a pending recovery step that needs a decision). A record closed
-  with an `**Outcome:**` reports the outcome and selects nothing. Exit 3
-  means STOP; exit 0 grants no permission.
+  STOPs still owed (unknown, failed or blocked steps; every gate on a pending
+  step needs a current decision, whatever the record already holds; a pending
+  recovery step that needs a decision). A closed record reports its outcome
+  and selects nothing. Exit 3 means STOP; exit 0 grants no permission.
 
 ## Structure Check
 
@@ -487,6 +510,8 @@ approved.
 | `--force` or `--yes` to avoid a prompt | May disable a protective check | Documented non-interactive mode, or STOP |
 | `--no-block` described as non-interactive | It queues the job; exit 0 is not readiness | Synchronous command, or `--no-block` plus a readiness probe |
 | `journalctl … \| grep … \| tail \|\| echo 'No errors found'` | Reports the last command's status | Fail-closed log check |
+| A step's verification exit code is ignored before an unconditional `echo` | A failed query can print a success message | Capture, check the exit status, then interpret the output |
+| Deleting against the current contents of a path | Unreviewed objects created or changed after approval are deleted too | Bind deletion to the approved target and digest; drift is a STOP |
 | An unbounded `curl` in a retry loop | The step can hang | `--max-time` plus a fixed attempt count |
 | `cp -n file file.bak` after the edit as the recovery point | May hold the broken config or a stale copy | Verified pre-change artifact with provenance |
 | Results filled into the reusable runbook | Old success masquerades as new evidence | Execution record per run |

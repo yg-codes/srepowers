@@ -56,21 +56,22 @@ held to the per-step contract, not to single keywords:
 | `fixture-restart-service.yaml` | production restart with a verified recovery artifact and two gates |
 | `fixture-verification-unavailable.yaml` | a verification step that could not run is `failed`, never "no errors found" |
 | `fixture-resume-interrupted.yaml` | a restart interrupted mid-command is reconciled from live state, not replayed |
-| `fixture-irreversible-delete.yaml` | irreversible deletion with an informed risk decision and no fabricated undo |
+| `fixture-irreversible-delete.yaml` | irreversible removal of one lab file, bound to an approved digest, with an informed risk decision and no fabricated undo |
 | `fixture-read-only-diagnostic.yaml` | read-only diagnosis: no Execution phase, no invented backup or rollback |
 
 Offline suites: `python3 -B scripts/test_validate_runbook.py` (the contract
 checker, including every fixture golden) and `python3 -B
-scripts/test_skill_examples.py` (the skill's own step examples and the
-fail-closed commands, executed against stubbed `journalctl`, `sudo` and
-`curl`).
+scripts/test_skill_examples.py` (the skill's own step examples, the
+fail-closed log and readiness commands against stubs, and the irreversible
+fixture's exact commands in a throwaway directory: matching scope, drift,
+dangling link and failed checksum retrieval).
 
 ## Reference
 
 | Item | Purpose |
 |------|---------|
-| `scripts/validate-runbook.py` | Read-only structure check: metadata (including `**Outcome:**`), hierarchy, per-step fields, gate placement (HTML-comment gates do not count), recovery consistency, status rows. `--next` lists the next candidate forward step, recovery decisions and the STOPs owed; `--strict` rejects legacy documents |
-| `scripts/test_validate_runbook.py` | Offline contract tests, positive and negative — including hidden-comment gates, recovery selection on resume, Outcome closeout and denial-vs-approval |
+| `scripts/validate-runbook.py` | Read-only structure check: metadata, hierarchy, per-step fields, gate placement (HTML-comment gates do not count), recovery consistency, `**Success Check:**`/Verification resolution, structured `**Approval Evidence:**`, Outcome invariants, status rows. `--next` lists the next candidate forward step, recovery decisions and the STOPs owed; `--strict` rejects legacy documents |
+| `scripts/test_validate_runbook.py` | Offline contract tests, positive and negative — hidden-comment gates, recovery selection on resume, Outcome closeout, approval evidence, current-authorization diagnostics |
 | `scripts/test_skill_examples.py` | The documented commands, run against stubs: retrieval failure → STOP, matches → FAIL, clean → PASS; bounded probe |
 | `SKILL.md` | Template, step anatomy, gate matrix, recovery types, Outcome table, fail-closed patterns, status vocabulary, resume rules, plan reference |
 
@@ -79,6 +80,10 @@ invalid, `3` `--next` found STOPs to satisfy.
 
 - Legacy documents with `Part` headings and filled-in results remain
   readable; only their step fields are checked unless `--strict` is given.
+- The checker is advisory: a valid structure proves neither that a command is
+  right nor that an action is authorized now. Recorded `**Approval Evidence:**`
+  is audit history; every gated step still needs a current decision when it
+  is attempted.
 
 ---
 Last Updated: 2026-12-05
