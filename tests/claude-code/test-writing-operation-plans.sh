@@ -132,8 +132,8 @@ if rg -q "reasonable choice wherever the plan leaves" "$SKILL"; then
     exit 1
 fi
 
-if ! rg -q "9 dimensions" "$SKILL"; then
-    echo "[FAIL] Plan Quality Gate does not declare 9 dimensions"
+if ! rg -q 'plan-checker-prompt\.md.*semantic review' "$SKILL"; then
+    echo "[FAIL] Plan Quality Gate does not point to the checker rubric"
     exit 1
 fi
 

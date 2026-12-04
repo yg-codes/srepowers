@@ -4,6 +4,7 @@
 # controller's context.
 #
 # Usage: task-brief [-C DIR] PLAN_FILE TASK_NUMBER [OUTFILE]
+#        task-brief [-C DIR] --index PLAN_FILE
 # Default OUTFILE: <repo-root>/.srepowers/sdd/<plan-basename>/task-<N>-brief.md
 # (per plan and per worktree; concurrent runs of the SAME plan in the same
 # working tree share it).
@@ -11,26 +12,150 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = "-C" ]; then
-  [ -d "${2:-}" ] || { echo "bad -C directory: ${2:-}" >&2; exit 2; }
+  [ -d "${2:-}" ] || {
+    echo "bad -C directory: ${2:-}" >&2
+    exit 2
+  }
   cd "$2"
   shift 2
 fi
 
-if [ $# -lt 2 ] || [ $# -gt 3 ]; then
-  echo "usage: task-brief [-C DIR] PLAN_FILE TASK_NUMBER [OUTFILE]" >&2
+index_only=0
+if [ "${1:-}" = "--index" ] && [ $# -eq 2 ]; then
+  index_only=1
+  plan=$2
+  n=''
+elif [ $# -ge 2 ] && [ $# -le 3 ] && [ "${1:-}" != "--index" ]; then
+  plan=$1
+  n=$2
+  # The ID also becomes part of the default filename: reject path syntax.
+  if [[ ! "$n" =~ ^[A-Za-z0-9]+(\.[A-Za-z0-9]+)*$ || ! "$n" =~ [0-9] ]]; then
+    echo "bad task ID: $n (expected an alphanumeric/dotted ID containing a digit)" >&2
+    exit 2
+  fi
+else
+  echo "usage: task-brief [-C DIR] PLAN_FILE TASK_NUMBER [OUTFILE] | --index PLAN_FILE" >&2
   exit 2
 fi
-
-plan=$1
-n=$2
-# The ID also becomes part of the default filename: reject path syntax before
-# creating a workspace. Match the same alphanumeric/dotted grammar as headings.
-if [[ ! "$n" =~ ^[A-Za-z0-9]+(\.[A-Za-z0-9]+)*$ || ! "$n" =~ [0-9] ]]; then
-  echo "bad task ID: $n (expected an alphanumeric/dotted ID containing a digit)" >&2
+[ -f "$plan" ] || {
+  echo "no such plan file: $plan" >&2
   exit 2
-fi
-[ -f "$plan" ] || { echo "no such plan file: $plan" >&2; exit 2; }
+}
 
+# One scan serves extraction and validation of ATX-heading plans. Index rows
+# carry ID, inclusive line range, parent ID and a flag for ### Task in ## Tasks.
+# @status locates Execution Status; @control locates unfenced header/STOP lines.
+scan() {
+  awk -v wanted="$n" -v index_only="$index_only" '
+    function task_id(title, id) {
+      if (title !~ /^Task[ \t]+/) return ""
+      sub(/^Task[ \t]+/, "", title)
+      match(title, /^[A-Za-z0-9]+(\.[A-Za-z0-9]+)*/)
+      id = substr(title, 1, RLENGTH)
+      return (id ~ /[0-9]/ && substr(title, RLENGTH + 1) ~ /^([: \t]|$)/) ? id : ""
+    }
+    function child_of(id, parent) {
+      return parent != "@status" && substr(id, 1, length(parent)) == parent \
+        && substr(id, length(parent) + 1, 1) ~ /[A-Za-z.]/
+    }
+    function error(message) { print "task-brief: " message | "cat >&2" }
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      if (NR == 1 && line == "---") { frontmatter = 1; next }
+      if (frontmatter) { if (line == "---") frontmatter = 0; next }
+
+      if (match(line, /^ +/) && RLENGTH <= 3) line = substr(line, RLENGTH + 1)
+      if (comment) {
+        if (line ~ /-->/) comment = 0
+      } else if (fence == "" && line ~ /^<!--/) {
+        comment = (line !~ /-->/)
+      } else if (match(line, /^(```+|~~~+)/)) {
+        marker = substr(line, 1, RLENGTH)
+        rest = substr(line, RLENGTH + 1)
+        if (fence == "") { fence = marker; fence_line = NR; hidden = 0 }
+        else if (substr(marker, 1, 1) == substr(fence, 1, 1) \
+                 && length(marker) >= length(fence) && rest ~ /^[ \t]*$/) fence = ""
+      } else if (match(line, /^#+([ \t]+|$)/)) {
+        title = substr(line, RLENGTH + 1)
+        sub(/[ \t]+#+[ \t]*$/, "", title)
+        sub(/[ \t]+$/, "", title)
+        match(line, /^#+/)
+        level = RLENGTH
+        id = task_id(title)
+        if (fence != "") {
+          if (id != "" || (depth && level <= levels[stack[depth]])) hidden = 1
+        } else {
+          if (level <= 2) under_tasks = (level == 2 && title == "Tasks")
+          while (depth && (level <= levels[stack[depth]] || (id != "" && !child_of(id, ids[stack[depth]])))) {
+            ends[stack[depth--]] = NR - 1
+          }
+          if (!depth && title == "Execution Status") id = "@status"
+          if (id != "") {
+            if (id in seen) {
+              label = (id == "@status") ? "Execution Status section" : "Task " id
+              error("duplicate " label " at lines " seen[id] " and " NR)
+              invalid = 1
+              exit 4
+            }
+            seen[id] = NR
+            ids[++rows] = id
+            starts[rows] = NR
+            levels[rows] = level
+            parents[rows] = depth ? ids[stack[depth]] : ""
+            canonical[rows] = under_tasks && level == 3 && !depth
+            stack[++depth] = rows
+            if (id == (wanted "")) selected = rows
+            if (id != "@status") tasks++
+          } else if (title ~ /^[^ \t]+[ \t]+[A-Za-z0-9.]*[0-9]/ && shaped < 5) {
+            shaped_heading[++shaped] = $0
+          }
+        }
+      } else if (index_only && fence == "" && depth && line ~ /^(\*\*[^:*]+:\*\*|STOP:[ \t])/) {
+        controls[++control_count] = NR
+        owners[control_count] = ids[stack[depth]]
+      }
+      if (selected && !ends[selected]) brief = brief $0 ORS
+    }
+    END {
+      if (invalid) exit 4
+      if (frontmatter || comment) { error("unclosed plan frontmatter or HTML comment"); exit 4 }
+      if (fence != "" && (hidden || (selected && !ends[selected]))) {
+        where = "the code fence opened at line " fence_line " never closes"
+        if (hidden) { error(where "; it may hide a section boundary"); exit 4 }
+        error("warning: " where "; it hides no section boundary")
+      }
+      while (depth) ends[stack[depth--]] = NR
+      if (index_only && tasks) {
+        for (i = 1; i <= rows; i++) {
+          printf "%s\t%d\t%d\t%s\t%d\n", ids[i], starts[i], ends[i], parents[i], canonical[i]
+        }
+        for (i = 1; i <= control_count; i++) {
+          printf "@control\t%d\t0\t%s\t0\n", controls[i], owners[i]
+        }
+      } else if (selected) {
+        printf "%s", brief
+      } else {
+        if (!tasks && shaped) {
+          error("no task headings found. Task headings must use the English word \"Task\" (\"### Task 1: ...\"). Headings shaped like tasks:")
+          for (i = 1; i <= shaped; i++) error("  " shaped_heading[i])
+        }
+        if (index_only) error("no tasks found")
+        else error("Task " wanted " not found")
+        exit 3
+      }
+    }
+  ' <"$plan"
+}
+
+if [ "$index_only" -eq 1 ]; then
+  scan
+  exit
+fi
+
+# Do not publish a partial brief on parse failure. A sentinel preserves the
+# trailing newlines that command substitution would otherwise strip.
+brief=$(scan && printf '.') || exit $?
 if [ $# -eq 3 ]; then
   out=$3
 else
@@ -38,53 +163,10 @@ else
   dir=$("${BASH:-bash}" "$here/sdd-workspace" "$plan")
   out="$dir/task-${n}-brief.md"
 fi
-
-# Compare complete IDs literally (6 != 6b, 1 != 1.1), while keeping deeper
-# prefix subtasks in the parent brief. Ordinary Task notes are not boundaries.
-# An unclosed fence hiding later headings must not produce a multi-task brief.
-rc=0
-TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
-  /^```/ { infence = !infence; if (infence) { fence_line = NR; hidden = 0 } }
-  infence && /^#+[ \t]+Task[ \t]/ { hidden = 1 }
-  !infence && /^#+[ \t]+Task[ \t]/ {
-    id = $0
-    sub(/^#+[ \t]+Task[ \t]+/, "", id)
-    if (match(id, /^[A-Za-z0-9]+(\.[A-Za-z0-9]+)*/) && substr(id, 1, RLENGTH) ~ /[0-9]/) {
-      tasks++
-      id = substr(id, 1, RLENGTH)
-      match($0, /^#+/)
-      subtask = intask && RLENGTH > level && substr(id, 1, length(n)) == n \
-        && substr(id, length(n) + 1, 1) ~ /[A-Za-z.]/
-      if (!subtask) {
-        intask = (id == n)
-        level = RLENGTH
-      }
-    }
-  }
-  !infence && /^#+[ \t]+[^ \t]+[ \t]+[A-Za-z0-9.]*[0-9]/ && shaped < 5 { shaped_heading[++shaped] = $0 }
-  intask { print; found = 1 }
-  END {
-    where = "the code fence opened at line " fence_line " of " ENVIRON["TASK_BRIEF_PLAN"] " never closes"
-    if (infence && hidden && (intask || !found)) {
-      print "task-brief: " where ", so no Task heading after it can be seen; close that fence in the plan and rerun" | "cat >&2"
-      if (intask) exit 4
-    } else if (infence && intask) {
-      print "task-brief: warning: " where "; it hides no Task heading, so this brief is complete" | "cat >&2"
-    }
-    if (!tasks && shaped && !(infence && hidden)) {
-      print "task-brief: no task headings found. Task headings must use the English word \"Task\" (\"### Task 1: ...\"), even when the rest of the plan is in another language. Headings shaped like tasks:" | "cat >&2"
-      for (i = 1; i <= shaped; i++) print "  " shaped_heading[i] | "cat >&2"
-    }
-  }
-' "$plan" > "$out" || rc=$?
-if [ "$rc" -ne 0 ]; then
-  if [ -f "$out" ]; then rm -f "$out"; fi
-  exit "$rc"
+if [[ "$out" -ef "$plan" ]]; then
+  echo "task-brief: output would overwrite the plan: $plan" >&2
+  exit 2
 fi
+printf '%s' "${brief%.}" >"$out"
 
-if [ ! -s "$out" ]; then
-  echo "task ${n} not found in ${plan} (no heading matching 'Task ${n}')" >&2
-  exit 3
-fi
-
-echo "wrote ${out}: $(wc -l < "$out" | tr -d ' ') lines"
+echo "wrote ${out}: $(wc -l <"$out" | tr -d ' ') lines"

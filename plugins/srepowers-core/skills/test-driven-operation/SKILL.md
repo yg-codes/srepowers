@@ -47,7 +47,9 @@ For state-changing infrastructure work:
 - When a failing verification is not meaningful, capture the current baseline first, execute the smallest safe change, then verify the target state
 - Do not adapt verification after the fact to match an unexpected result
 
-Execute operation before defining verification? Rollback if safe and material. Otherwise stop, record the deviation, capture current state, and ask your human partner how to proceed.
+Execute before defining verification? Stop, record the deviation and
+reconcile actual state. Use only the approved, reachable undo or recovery
+when safe; if no full undo exists, contain within scope and escalate.
 
 ## Red-Green-Refactor for Operations
 
@@ -136,7 +138,12 @@ Confirm:
 
 ### GREEN - Minimal Operation
 
-Execute simplest operation to pass verification.
+Before the change, show the supported preview and check the applicable undo,
+restore, or containment plan. Without full recovery, disclose the loss bounds
+and obtain explicit informed risk approval, or stop if policy requires undo.
+If no preview exists, disclose the expected effect, capture relevant state,
+and obtain the required no-preview approval separately. Honor each STOP gate.
+Then execute the smallest approved operation that can pass verification.
 
 **Kubernetes:**
 ```bash
@@ -187,9 +194,9 @@ Confirm:
 - No errors in logs/events
 - Other resources still healthy
 
-**Verification fails?** Fix operation, not verification.
-
-**Other resources broken?** Fix now.
+**Verification or a side-effect check fails?** Stop, reconcile actual state,
+and follow the approved recovery or containment path. Do not loosen expected
+results or fix resources outside scope.
 
 ### REFACTOR - Document and Clean
 
@@ -283,7 +290,7 @@ done
 
 - **Always set a timeout.** No infinite polling. Timeouts are failures.
 - **Always log progress.** Each poll prints current state.
-- **Watch it fail first.** Run polling loop RED — must time out before operation.
+- **Prove the baseline.** If the intended state is absent, the precheck must detect it. If the current state is valid, capture it and use a check that proves the transition.
 - **Treat timeout as failure.** If loop times out in Verify GREEN, operation failed.
 - **Human approval for long waits.** If timeout > 15 minutes, ask before proceeding.
 
@@ -411,13 +418,14 @@ Working changes without verification are technical debt.
 - "Already spent X hours, rolling back is wasteful"
 - "This is different because..."
 
-**All of these mean: Rollback operation. Start over with TDO.**
+**Stop first. Reconcile what happened and follow the approved recovery path;
+where recovery is not possible, contain within scope and escalate.**
 
 ## SRE Principles
 
 | Principle | What It Means |
 |-----------|---------------|
-| **Safety First** | Run `--dry-run` between RED and GREEN. Mandatory rollback plan before every GREEN. |
+| **Safety First** | Preview or obtain the required no-preview approval before GREEN; check the applicable recovery and approval gates. |
 | **Evidence-Driven** | Every verification includes exact command and actual output (not paraphrased). |
 | **Audit-Ready** | Record operator, timestamp, ticket in commits. Preserve verification outputs as artifacts. |
 | **Communication** | Summarize changes in business-impact terms. Provide escalation context for failures. |
@@ -427,15 +435,15 @@ Working changes without verification are technical debt.
 Before marking operation complete:
 
 - [ ] Every operation has a verification command
-- [ ] Watched each verification fail before executing operation
-- [ ] Each verification failed for expected reason (resource missing, not typo)
+- [ ] Observed the expected RED failure when applicable, otherwise captured the known baseline
 - [ ] Executed minimal operation to pass each verification
 - [ ] All verifications pass
 - [ ] No errors in logs/events
 - [ ] Verifications use real commands (no mocks)
 - [ ] Documented in runbook/commit message
 
-Can't check all boxes? You skipped TDO. Rollback and start over.
+If a required check is missing or fails, stop and reconcile actual state before
+any further action. Do not restart blindly.
 
 ## When Stuck
 

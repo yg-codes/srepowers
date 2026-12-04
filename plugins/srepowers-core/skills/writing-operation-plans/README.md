@@ -1,9 +1,8 @@
 # writing-operation-plans
 
 Turn an approved design into an execution plan an operator with zero context
-can follow: exact commands, expected outputs, rollback per task, and an
-execution-order diagram showing parallel groups, STOP gates, and
-environment boundaries. Ships as `srepowers-core:writing-operation-plans`.
+can follow: exact targets, commands, expected outputs, and recovery per task.
+When the flow needs a diagram, draw it from the dependencies and STOP gates. Ships as `srepowers-core:writing-operation-plans`.
 (`SKILL.md` is the agent-facing trigger doc; this file is for humans.)
 
 ## Use cases
@@ -21,20 +20,24 @@ After `srepowers-core:brainstorming-operations` produces a design, say —
 `docs/plans/YYYY-MM-DD-<operation-name>.md`.
 
 At the end you get an execution handoff: subagent-driven (this session),
-separate session with checkpoints, or manual. Before dispatch, a
-plan-checker subagent grades the plan on seven dimensions.
+separate session with checkpoints, or manual. Keep Plan → Task → Step; group
+with an optional Phase label. Existing scalar-environment plans remain usable;
+new plans declare exact task targets within the plan's environment scope.
 
 ### Verify
 
-No fixture — verify by invoking the skill on a representative task in a
-scratch repo.
+Run the offline structure and resume tests with
+`python3 -B scripts/test_validate_plan.py` from this skill's directory. These
+checks do not verify live state, operator approval, or agent behavior.
 
 ## Reference
 
 | File | Purpose |
 |------|---------|
-| `SKILL.md` | Plan format (frontmatter rules, Global Constraints, task header fields), execution-order diagram syntax, TDO task structure, key principles, anti-patterns |
-| `plan-checker-prompt.md` | Prompt template for the plan-checker subagent; validates 7 dimensions — rollback coverage, verification concreteness, environment boundary, pre-mutation safety gate, side-effect checks, risk consistency, command correctness |
+| `SKILL.md` | Plan template, task anatomy, review and handoff |
+| [`execution-contract.md`](execution-contract.md) | Scope, dependencies, approval, recovery and resume rules shared by both executors |
+| [`plan-checker-prompt.md`](plan-checker-prompt.md) | Semantic review of plan quality and safety |
+| `scripts/validate-plan.py` | Optional offline structure check and next-task diagnostics; does not authorize execution |
 
 ## Provenance
 

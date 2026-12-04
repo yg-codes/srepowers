@@ -73,6 +73,53 @@ class Helpers(unittest.TestCase):
         self.assertIn('NOTES', text)
         self.assertNotIn('NEXT', text)
 
+    def test_peer_or_ancestor_heading_ends_brief(self):
+        for section in ('## Phase 2: Execute', '### Stage 2: Production',
+                        '## Final Verification', '## Execution Status'):
+            with self.subTest(section=section):
+                result, text = self.brief('## Tasks\n### Task 1: First\nFIRST\n'
+                                          f'{section}\nUNRELATED\n', '1')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(text, '### Task 1: First\nFIRST\n')
+
+    def test_duplicate_task_ids_refuse_the_whole_brief(self):
+        result, text = self.brief('## Task 1: First\nFIRST\n## Task 2: Next\nSECOND\n'
+                                  '## Task 1: Duplicate\nDUPLICATE\n', '1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('duplicate Task 1', result.stderr)
+        self.assertEqual(text, '')
+        self.assertFalse(self.out.exists())
+
+    def test_nested_dotted_task_can_still_be_extracted_by_id(self):
+        plan = ('## Task 1: Parent\nPARENT\n### Task 1.1: Child\nCHILD\n'
+                '### Task 1.2: Sibling\nSIBLING\n## Task 2: Next\nNEXT\n')
+        parent, parent_text = self.brief(plan, '1')
+        child, child_text = self.brief(plan, '1.1')
+        self.assertEqual(parent.returncode, 0, parent.stderr)
+        self.assertIn('CHILD', parent_text)
+        self.assertIn('SIBLING', parent_text)
+        self.assertNotIn('NEXT', parent_text)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(child_text, '### Task 1.1: Child\nCHILD\n')
+
+    def test_section_heading_in_fenced_text_is_not_boundary(self):
+        for fence, nested in (('````', '```'), ('~~~~', '~~~')):
+            with self.subTest(fence=fence):
+                body = f'## Task 1: First\n{fence}markdown\n{nested}sh\n## Execution Status\n{nested}\n{fence}\nFIRST\n'
+                result, text = self.brief(body + '## Final Verification\nUNRELATED\n', '1')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(text, body)
+
+    def test_indented_heading_and_commented_draft(self):
+        first = '## Task 1: First\n<!--\n## Task 2: Draft\n### Final Verification\n-->\nFIRST\n'
+        second = '  ## Task 2: Next\nSECOND\n'
+        result, text = self.brief(first + second, '1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(text, first)
+        result, text = self.brief(first + second, '2')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(text, second)
+
     def test_unclosed_fence_refuses_partial_brief(self):
         result, _ = self.brief('## Task 1: First\nFIRST\n```sh\necho x\n## Task 2: Second\nSECOND\n', '1')
         self.assertEqual(result.returncode, 4, result.stderr)

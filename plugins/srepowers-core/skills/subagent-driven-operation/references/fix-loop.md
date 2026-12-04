@@ -6,7 +6,9 @@ cap, the breaker, and the ledger line each round writes, and your memory of
 it does not survive compaction.
 
 The loop triggers when the review reports spec ❌, any Critical or Important
-finding, or a ⚠️ item you confirmed as a real gap.
+finding, or a ⚠️ item you confirmed as a real gap. Recheck the exact target,
+recovery and current approval before any fix dispatch with live effects. A
+fix round carries no new permission.
 
 Before the loop starts, two routes leave it immediately:
 
@@ -49,18 +51,17 @@ commands, the command run, and the output; dispatch the re-review once all
 three are present. Name the covering verifications in the fix message — a
 one-line fix does not need the whole suite.
 
-**The re-review is scoped.** Run
+**The re-review is scoped.** For tracked changes, run
 `bash /absolute/skill/scripts/review-package PLAN_FILE FIX_BASE HEAD` from the
-execution working tree, not the installed skill directory, where FIX_BASE is the head the previous review saw, and dispatch
-[../re-review-prompt.md](../re-review-prompt.md) with the findings list,
-the brief, the report file, and the printed diff path. The re-reviewer
-verdicts each finding ADDRESSED or NOT ADDRESSED and flags new breakage in
-the fix diff only. New Critical/Important breakage in the fix diff joins
+execution working tree, using the previously reviewed head as FIX_BASE. For
+an evidence-only task's no-commit fix, use the new scoped evidence instead.
+Dispatch [../re-review-prompt.md](../re-review-prompt.md) with the findings,
+brief, report and appropriate review input. New Critical/Important breakage joins
 the open findings list. Out-of-scope observations go to the ledger as
 deferred minors — they never extend the loop.
 
 **After each round,** append to the ledger:
-`Task <N>: fix round <R>/5 (<X> addressed, <Y> open — <finding one-liners>; commits <a7>..<b7>)`
+`Task <N>: fix round <R>/5 (<X> addressed, <Y> open — <finding one-liners>; commit range or evidence reference)`
 
 Never fix findings yourself in the controller session — your context stays
 clean for coordination, and controller fixes skip review.
@@ -92,8 +93,8 @@ a silent discard is forbidden.
 finding is parked with a ruling at the cap — append the completion line to
 the ledger in the same message as your other bookkeeping:
 
-- `Task <N>: complete (commits <base7>..<head7>, review clean)`
-- `Task <N>: complete (commits <base7>..<head7>, <K> parked)` after a tripped breaker
+- `Task <N>: complete (commit range or evidence reference, review clean)`
+- `Task <N>: complete (commit range or evidence reference, <K> parked)` after a tripped breaker
 
 Never move to the next task while the review has open Critical/Important
 issues that are neither fixed nor parked-with-ruling at the cap.

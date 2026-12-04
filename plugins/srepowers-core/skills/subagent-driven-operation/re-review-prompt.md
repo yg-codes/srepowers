@@ -30,11 +30,12 @@ Subagent (general-purpose):
     Read the operator's report (fix reports are appended at the end):
     [REPORT_FILE]
 
-    **Fix base:** [FIX_BASE_SHA] (the head the previous review saw)
-    **Head:** [HEAD_SHA]
-    **Diff file:** [DIFF_FILE]
+    [DIFF_FILE with FIX_BASE and HEAD, or evidence-only and the updated evidence reference]
 
-    Read the diff file once — it contains the fix commits, a stat summary,
+    For evidence-only work compare the new scoped observations to each previous
+    finding. Flag unknowns for the controller; do not require a commit or diff.
+
+    For tracked changes, read the diff file once — it contains the fix commits, a stat summary,
     and the fix diff with surrounding context. Do not re-run git commands.
     If the diff file is missing, fetch the diff yourself:
     `git diff --stat [FIX_BASE_SHA]..[HEAD_SHA]` and
@@ -58,8 +59,8 @@ Subagent (general-purpose):
 
     ## Scope
 
-    Your scope is the findings list and the fix diff. Verdict every finding.
-    Inspect the fix diff for new problems the fix itself introduced. Do NOT
+    Your scope is the findings list and the fix diff or updated evidence.
+    Verdict every finding and flag any new problems the fix introduced. Do NOT
     re-review manifests or config the fix did not touch: if you notice an
     issue entirely outside the fix diff, report it under Out-of-Scope
     Observations — it does not block this task and does not extend the loop.
@@ -70,8 +71,8 @@ Subagent (general-purpose):
     The operator re-ran the verification commands covering the amended
     resources and appended the results to the report file. Treat the report
     as unverified claims: confirm the fix report names the covering
-    verifications and shows their output, and verify the claims against the
-    diff. Do not re-run the full verification suite to confirm their report.
+    verifications and shows their output. Verify the claims against the diff
+    or scoped evidence. Do not re-run the full verification suite.
     Run a check only when reading the diff raises a specific doubt that no
     existing run answers — and then a focused read-only query, never a
     destructive or state-changing command.
@@ -113,11 +114,8 @@ Subagent (general-purpose):
 - `[FINDINGS]` — the Critical/Important findings and spec gaps from the
   previous review, copied verbatim, one per bullet
 - `[REPORT_FILE]` — the operator's report file (fix reports appended)
-- `[FIX_BASE_SHA]` — the head the previous review saw
-- `[HEAD_SHA]` — current commit
-- `[DIFF_FILE]` — the path
-  `bash /absolute/skill/scripts/review-package PLAN_FILE FIX_BASE HEAD` printed
-  (run from the execution working tree, not the installed skill directory)
+- `[DIFF_FILE]` — scoped fix package and its FIX_BASE (previous review's head)
+  and HEAD for tracked changes, or the evidence-only report reference
 
 **Re-reviewer returns:** per-finding verdicts (ADDRESSED / NOT ADDRESSED),
 new breakage in the fix diff, out-of-scope observations, and a round verdict.

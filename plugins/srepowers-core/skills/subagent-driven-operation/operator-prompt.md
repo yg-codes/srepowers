@@ -25,9 +25,11 @@ Task tool (general-purpose):
     ## Context
 
     [Scene-setting: where this fits, infrastructure context, dependencies.
-    Include interfaces/decisions from earlier tasks the brief cannot know —
-    exact resource names or output values produced by prior tasks — and your
-    resolution of any ambiguity you noticed in the brief.]
+    Include binding global constraints, prerequisite results, and exact values from earlier tasks.
+    Carry the approved target/action, exact approval and gate boundaries, with the forbidden actions named.
+    The controller must satisfy gates before it hands over the full brief.
+    Verification, preview or recovery work alone does not authorize mutation.
+    If approval or a gate result is missing or no longer valid, return BLOCKED.]
 
     ## Report File
 
@@ -83,12 +85,10 @@ Task tool (general-purpose):
     - Do NOT make architectural decisions outside the assigned task
 
     Once you're clear on requirements:
-    1. Follow Test-Driven Operation (TDO): define verification first; watch it fail when target state is absent or broken, or capture baseline when failure is not meaningful
-    2. Execute minimal infrastructure operation to pass verification
-    3. Verify operation succeeded
-    4. Commit to control repo (if applicable)
-    5. Self-review (see below)
-    6. Report back
+    1. Resolve the actual target; stop if it doesn't match this brief or fresh evidence is missing.
+    2. For read-only work verify the observation without mutating. For a mutation, follow TDO and the brief's preview, recovery and approval gates before executing, then verify the outcome and side effects.
+    3. Commit to the control repo only for tracked artifact changes.
+    4. Self-review and report the exact target, approved scope, verification commands and observed results, including evidence for any live-only effect.
 
     Work from: [directory]
 
@@ -122,9 +122,9 @@ Task tool (general-purpose):
     | Rule | Type | Action | Max Retries |
     |------|------|--------|-------------|
     | **R1 - Minor bug** | Auto-fix | Fix, re-verify, continue | 3 |
-    | **R2 - Missing info** | Auto-resolve | Read adjacent files, infer, continue | 3 |
-    | **R3 - Verification drift** | Auto-adapt | Adjust expected output, re-verify | 3 |
-    | **R4 - Scope/arch change** | **STOP** | Report to human, await approval | N/A |
+    | **R2 - Missing info** | Read authoritative sources | Stop if the required fact remains unknown | 3 |
+    | **R3 - Output format drift** | Adjust parsing | Keep the approved pass condition, stop if it changes or fails | 3 |
+    | **R4 - Scope, uncertain state or gate change** | **STOP** | Report BLOCKED to the controller | N/A |
 
     **R1 examples:** Typo in label, wrong namespace in YAML field, missing annotation
     **R2 examples:** Missing port number, unclear annotation value, ambiguous config key
@@ -133,7 +133,9 @@ Task tool (general-purpose):
 
     **Scope boundary:** Do NOT auto-fix pre-existing issues unrelated to your assigned task. If an unrelated issue blocks you, report as R4.
 
-    **After 3 failed retries on R1-R3:** Escalate to R4. Report what you tried, what failed, and what you think is needed.
+    Limit R1-R3 retries to non-mutating checks and approved local edits.
+    Do not retry a failed or interrupted mutation. Stop and report what ran,
+    current evidence, and any uncertainty about its effects.
 
     ## Before Reporting Back: Self-Review
 

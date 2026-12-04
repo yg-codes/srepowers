@@ -3,10 +3,14 @@
 Part of `srepowers-core:subagent-driven-operation`. This plan's workspace
 already has a ledger at `<workspace>/progress.md`.
 
-If the ledger's first line names your plan file, tasks with a
-`Task <N>: complete` line are DONE — do not re-dispatch them; resume at the
-first task without one. A task whose last line is a fix round is mid-loop:
-resume the loop at the next round (read [fix-loop.md](fix-loop.md) first).
-A ledger whose first line names a different plan file — or a stray ledger
-at the old flat path `.srepowers/sdd/progress.md` — is another plan's
-progress: leave it in place and start your own, fresh.
+Read the [execution contract](../../writing-operation-plans/execution-contract.md#progress-and-resume).
+If the ledger belongs to this plan, reconcile each task ID across its status
+row, ledger, recorded revision or live evidence, and actual state. A completion
+line is a record to verify, not permission or a reason to replay the action.
+Stop on contradictions or uncertain effects. A task last seen in a fix round
+can resume that review loop only after reconciling its effects and current
+scope (read [fix-loop.md](fix-loop.md) first). Reverify the next task's
+prerequisites and obtain current approval at its gate.
+
+A ledger whose first line names a different plan file, or a stray ledger at
+`.srepowers/sdd/progress.md`, is not evidence for this plan. Leave it in place.

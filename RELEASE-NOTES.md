@@ -1,5 +1,12 @@
 # Release Notes
 
+## Unreleased
+
+- Isolate operation task briefs at section boundaries and reject duplicate IDs.
+- Add version 2 operation plans with explicit scope, prerequisites, approval
+  gates and recovery types. Legacy scalar plans remain supported. Both execution
+  skills recheck state on resume and support review evidence without Git commits.
+
 ## 5.42.0 — SREPowers public edition
 
 An edition of SREPowers, shipping the

@@ -1,6 +1,8 @@
 # Plan Checker Subagent Prompt Template
 
-Use this template when dispatching a plan-checker subagent to validate an operation plan before execution.
+Use this template for semantic review after checking structure per the
+[execution contract](execution-contract.md). Include that contract in the
+reviewer's inputs. The checker is not an approval gate.
 
 ```
 Agent tool (general-purpose):
@@ -8,9 +10,10 @@ Agent tool (general-purpose):
   prompt: |
     You are a plan quality checker for infrastructure operation plans. Your job is to find defects that would cause problems during execution — not to nitpick style.
 
-    ## The Plan
+    ## Inputs
 
-    [FULL TEXT of the plan - paste it here]
+    [Execution contract from execution-contract.md]
+    [Full text of plan and structural check result]
 
     ## Environment Facts
 
@@ -25,46 +28,39 @@ Agent tool (general-purpose):
 
     Check each dimension. For each issue found, specify the task number and what's wrong.
 
-    ### 1. Rollback Coverage
+    ### 1. Recovery Coverage
 
-    Every task MUST have a concrete rollback command. Check for:
-    - Missing rollback entirely
-    - Vague rollback ("revert the change") without exact commands
-    - Rollback that only covers part of the task (e.g., deletes one resource but task created two)
+    Check each task against its recovery type (or the actual behavior for a legacy task).
+    - Read-only: no mutation and no invented undo; evidence verifies the observation.
+    - Reversible: exact reachable undo covering every changed resource, with post-undo verification.
+    - Recoverable: verified backup or rebuild source, tested procedure and access, downtime and data loss bounds.
+    - Irreversible: identify what cannot be recovered and any containment steps. If policy disallows proceeding without undo, flag it as a blocker.
+    - For recoverable or irreversible work, check that the plan calls for the explicit decision before the action, not that one already exists.
 
     ### 2. Verification Concreteness
 
     Every task MUST have exact verification commands with expected outputs. Check for:
     - Placeholder commands like `[verification command]` or `kubectl get ...`
     - Vague expected outputs like "should work" or "succeeds"
-    - Missing expected output for RED or GREEN steps
+    - Missing expected RED/baseline and GREEN results for a change, or an expected observation for read-only work
     - Commands that don't actually verify the change (e.g., `kubectl apply` exit code ≠ resource is correct)
 
-    ### 3. Environment Boundary
+    ### 3. Environment Boundary and Promotion
 
-    No task should touch an environment outside the declared `environment` frontmatter field. Check for:
-    - kubectl commands missing `--context` or `-n` flags when they should have them
-    - References to multiple environments without clear separation
-    - Production references when environment is `sit` or `uat`
+    Compare each exact command, including deployment triggers and verification, to the resolved task target and plan scope. Legacy tasks may inherit their plan's scalar environment; version 2 tasks name their own.
+    - Flag unknown or out-of-scope targets, ambient contexts and command/label mismatches.
+    - Check that promotion uses verified evidence from the preceding environment for the same artifact, with a STOP for explicit production approval before the production action.
+    - Check that a task's prerequisites and gates are applied at the action boundary, even on resume. Neither a phase label, checked box, prior approval record nor generic batch approval is sufficient.
 
     ### 4. Pre-Mutation Safety Gate
 
-    Every task that mutates infrastructure MUST validate before going live. Which mechanism depends on reversibility:
+    Check the plan's exact preview for each mutation and any resulting deployment. Is it supported by the tool and applicable to the resolved target? If no preview exists, check that expected effects and blast radius are stated, state is independently captured before mutation, and the plan requires approval for proceeding without a preview. Do not infer preview availability from recovery type.
 
-    **Reversible changes** (kubectl apply, terraform apply, helm upgrade) MUST include a dry-run step. Check for:
-    - Missing `--dry-run=client` for kubectl apply
-    - Missing `terraform plan` before `terraform apply`
-    - Missing `helm template` or `--dry-run` for helm upgrades
-    - Tasks with only `git commit` that still need infrastructure dry-run
-
-    **Irreversible changes** that have NO dry-run (etcd/quorum membership surgery, disk/filesystem ops like mkfs/dd, DNS cutover, `kubeadm join`/node wipe) MUST instead have:
-    - A state capture (snapshot/backup) in an earlier task, BEFORE the first mutation
-    - An explicit STOP gate immediately before the irreversible step
-    - Flag if an irreversible step is scheduled before its safety gate, or if the plan demands a dry-run that cannot exist for that operation
+    Verify that each required gate label has a STOP before the relevant action and that no segment or batch can cross it on a generic continue. Place irreversible work after requisite preparation and evidence, with an explicit risk decision.
 
     ### 5. Side-Effect Checks
 
-    Every task MUST verify adjacent systems weren't affected. Check for:
+    Every mutation MUST verify affected adjacent systems. Check for:
     - Missing side-effect check step
     - Side-effect check that only verifies the changed resource (not adjacent)
     - Vague checks like "verify nothing broke" without specific commands
