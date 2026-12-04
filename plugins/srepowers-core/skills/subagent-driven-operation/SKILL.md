@@ -8,9 +8,11 @@ license: MIT
 
 ## Overview
 
-Execute infrastructure operation plan by dispatching fresh subagent per task, with one task reviewer after each that returns two verdicts in a single diff read: spec compliance and artifact quality.
+Execute an infrastructure operation plan using isolated task briefs. The task
+reviewer returns two verdicts: spec compliance and artifact quality.
 
-**Core principle:** Fresh subagent per task + one reviewer returning two verdicts = high quality, fast iteration
+**Core principle:** Isolate the task and its review. One reviewer returns both
+verdicts from the task's diff or evidence.
 
 **Why subagents:** You delegate tasks to specialized agents with isolated context. By precisely crafting their instructions and context, you ensure they stay focused and succeed at their task. They should never inherit your session's context or history — you construct exactly what they need. This also preserves your own context for coordination work. The same applies to the reviewer subagents: give each one precisely crafted review context, never your session history.
 
@@ -18,11 +20,17 @@ Execute infrastructure operation plan by dispatching fresh subagent per task, wi
 
 **Narration:** between tool calls, narrate at most one short line — the ledger and the tool results carry the record.
 
-**Continuous execution:** Do not pause to check in between tasks. Execute all tasks from the plan without stopping. The only reasons to stop are the six named below, or all tasks complete. "Should I continue?" prompts waste the operator's time — you were asked to execute the plan, so execute it (respecting any STOP gate the plan marks).
+**Continuous execution inside the approved scope:** Skip generic check-ins, not
+prerequisites or STOP gates. At every action boundary follow the shared
+[execution contract](../writing-operation-plans/execution-contract.md). Check its
+target, current approvals and evidence before executing or dispatching it.
+If a task has an unapproved action after prep or preview, the controller
+handles those checks itself and withholds the full brief until approval.
 
 **Rulings, not stalls — inside the approved envelope.** A running plan does not wait on a human for questions the plan and the spec can settle. Reviewer findings that contest plan text, a plan that argues with itself, an ambiguity in a task's wording, a fix-round cap you would have asked to exceed — decide them. The spec is the binding authority, the plan is its argument, and your judgment settles what neither answers. Record every decision in the ledger as `Ruling: <what you decided> — <why> — <what it costs if wrong>`, and keep going. A wrong ruling on a reversible question costs rework the operator can see and undo; a session parked on it costs their whole day.
 
-**Six things stop you, and only these.** The first four are the general set; the last two exist because this skill mutates infrastructure, where a wrong ruling is not always rework.
+**Six stop classes.** A missing prerequisite, unreconciled state, or unsatisfied
+contract or plan gate also blocks the affected action; do not rule past it.
 
 1. An irreversible or destructive operation.
 2. A security-sensitive action.
@@ -70,13 +78,9 @@ reference says what to do with those.
 
 ## Plan Parsing
 
-When loading a plan with YAML frontmatter:
-
-1. **Extract frontmatter fields:** `risk_level`, `environment`, `tasks_count`, `status`
-2. **Check resume state:** Read the `## Execution Status` section
-   - If any task shows `[x] completed`, start from the first `[ ] pending` task
-   - Report: "Resuming from Task [N] — Tasks 1-[N-1] already completed"
-3. **Select execution pattern** (see below)
+1. Validate the plan against the execution contract before choosing a pattern. Resolve scope, runnable IDs and prerequisites, required gates, recovery, and execution status. Keep the legacy scalar format where applicable.
+2. **Check resume state:** Do not dispatch from a terminal plan. Reconcile progress by ID from the status rows, ledger, and current state. Do not interpret a checked box as a completed prefix or current approval. STOP if the state cannot be reconciled.
+3. **Select execution pattern** (below). Before each isolated dispatch, confirm the candidate's ready prerequisites, live target, and current approvals. A dependency within the same proposed segment still needs verified evidence before the next task starts.
 
 ## Execution Pattern Selection
 
@@ -85,18 +89,16 @@ The system selects a pattern based on plan characteristics. Announce the selecte
 | Pattern | When | How | Token Savings |
 |---------|------|-----|---------------|
 | **Inline** | <= 2 tasks AND risk_level != high | Execute in main context, no subagent spawn | ~14K per task avoided |
-| **Segmented** | 3-6 tasks, no decision checkpoints needed | Batch tasks into segments of 2-3, subagent per segment, verify in main context | ~30-50% vs full |
-| **Full Subagent** | 7+ tasks OR risk_level == high OR any task lacks rollback | Current behavior: fresh subagent per task | Baseline |
+| **Segmented** | 3-6 tasks, no dependency between tasks in a segment and no decision checkpoint crossed | Batch 2-3 task briefs in one environment; verify in main context | ~30-50% vs full |
+| **Full Subagent** | 7+ tasks, high risk, or checkpoints/dependencies requiring per-task supervision | Fresh subagent per authorized task; the controller owns decisions | Baseline |
 
-**Selection logic:**
-1. If `risk_level: high` → Full Subagent (always)
-2. If `tasks_count <= 2` → Inline
-3. If `tasks_count <= 6` → Segmented
-4. Otherwise → Full Subagent
+**Inline pattern:** Follow the same action gates in the main context and
+self-review. Commit only if the task changes tracked artifacts.
 
-**Inline pattern:** Execute tasks directly in main context following TDO. No operator subagent dispatch. No spec/artifact review subagents (you self-review). Commit after each task.
-
-**Segmented pattern:** Group consecutive tasks into segments. Dispatch one operator subagent per segment with all tasks in the segment. Run spec review after each segment. Update execution status after each segment.
+**Segmented pattern:** Send only the individual briefs for tasks inside the
+segment, each with its approved target and action. Do not delegate a segment
+that crosses environments, a prerequisite within the segment, an approval gate,
+or an unverified recovery boundary. Review and record evidence per task.
 
 ## Subagent Contract
 
@@ -129,8 +131,8 @@ digraph process {
         "Dispatch operator subagent (./operator-prompt.md)" [shape=box];
         "Operator subagent asks questions?" [shape=diamond];
         "Answer questions, provide context" [shape=box];
-        "Operator subagent executes operations, verifies, commits, self-reviews" [shape=box];
-        "Generate review package (bash scripts/review-package PLAN_FILE BASE HEAD)" [shape=box];
+        "Operator executes, verifies and records evidence" [shape=box];
+        "Prepare diff or evidence-only review input" [shape=box];
         "Dispatch task reviewer subagent (./task-reviewer-prompt.md)" [shape=box];
         "Task reviewer reports spec ✅ and quality approved?" [shape=diamond];
         "Resolve any ⚠️ cannot-verify items yourself" [shape=box];
@@ -151,9 +153,9 @@ digraph process {
     "Dispatch operator subagent (./operator-prompt.md)" -> "Operator subagent asks questions?";
     "Operator subagent asks questions?" -> "Answer questions, provide context" [label="yes"];
     "Answer questions, provide context" -> "Dispatch operator subagent (./operator-prompt.md)";
-    "Operator subagent asks questions?" -> "Operator subagent executes operations, verifies, commits, self-reviews" [label="no"];
-    "Operator subagent executes operations, verifies, commits, self-reviews" -> "Generate review package (bash scripts/review-package PLAN_FILE BASE HEAD)";
-    "Generate review package (bash scripts/review-package PLAN_FILE BASE HEAD)" -> "Dispatch task reviewer subagent (./task-reviewer-prompt.md)";
+    "Operator subagent asks questions?" -> "Operator executes, verifies and records evidence" [label="no"];
+    "Operator executes, verifies and records evidence" -> "Prepare diff or evidence-only review input";
+    "Prepare diff or evidence-only review input" -> "Dispatch task reviewer subagent (./task-reviewer-prompt.md)";
     "Dispatch task reviewer subagent (./task-reviewer-prompt.md)" -> "Task reviewer reports spec ✅ and quality approved?";
     "Task reviewer reports spec ✅ and quality approved?" -> "Fix loop: read references/fix-loop.md before every round" [label="no"];
     "Fix loop: read references/fix-loop.md before every round" -> "Dispatch task reviewer subagent (./task-reviewer-prompt.md)" [label="re-review; addressed, or parked at the cap"];
@@ -188,7 +190,17 @@ Use the least powerful model that can handle each role to conserve cost and incr
 
 Operator subagents report one of four statuses. Handle each appropriately:
 
-**DONE:** Generate the review package — `bash scripts/review-package PLAN_FILE BASE HEAD` (using the script's absolute path from the execution working tree; it prints the file path it wrote). BASE is the commit you recorded **before** dispatching the operator — never `HEAD~1`, which silently drops all but the last commit of a multi-commit task. Then dispatch the task reviewer with the printed path.
+**DONE:** Choose the review input based on the task's planned effect, then dispatch the task reviewer:
+
+- **Tracked artifact change:** Run `bash scripts/review-package PLAN_FILE BASE HEAD`
+  through the absolute helper path. Use the BASE recorded before dispatch, not
+  `HEAD~1`. An absent commit or unexpected empty range is a finding; do not
+  switch to evidence-only review to hide missing artifacts.
+- **Evidence-only** (planned read-only or live-only): Confirm the task was not
+  expected to change tracked artifacts and that it did not do so. Pass the
+  brief, constraints and evidence report to the reviewer, not an empty diff or
+  a dummy commit. Require the same 2 verdicts. The controller independently
+  verifies the relevant live state or collected results before marking complete.
 
 **Any other status** (DONE_WITH_CONCERNS, NEEDS_CONTEXT, BLOCKED): read
 [references/handling-reports.md](references/handling-reports.md) and follow
@@ -216,14 +228,14 @@ When an operator encounters unexpected situations during execution, classify the
 
 | Rule | Type | Action | Examples |
 |------|------|--------|----------|
-| **R1 - Minor bug** | Auto-fix | Fix, re-verify, continue | Typo in label, wrong namespace in a YAML field, missing annotation |
-| **R2 - Missing info** | Auto-resolve | Read adjacent files or infer from context, continue | Missing port number, unclear annotation value, ambiguous config key |
-| **R3 - Verification drift** | Auto-adapt | Adjust expected output to match reality, re-verify | Pod name includes random suffix, output format slightly different, timing-dependent values |
+| **R1 - Minor bug** | Auto-fix within scope | Fix local edit, re-verify | Typo in a label or missing annotation |
+| **R2 - Missing info** | Read authoritative evidence | STOP if the target or approval remains unknown | Missing port, target or annotation value |
+| **R3 - Output format drift** | Adjust parsing only | Keep the approved pass condition; stop if it changes or fails | Formatting or a generated suffix |
 | **R4 - Scope/arch change** | **STOP** | Present to human with full context, await approval | Need different resource type (Deployment vs StatefulSet), API version incompatible, requires additional infrastructure |
 
 **Deviation handling flow:**
 1. Operator classifies the deviation as R1-R4
-2. R1-R3: Operator attempts fix (max 3 retries). If still failing after 3 attempts, escalate to R4
+2. R1-R3: Retry at most 3 times for non-mutating checks or local edits inside scope. A failed or interrupted mutation requires reconciliation and approval before continuing; report as R4.
 3. R4: Operator stops and reports: what was expected, what was found, what change is needed, rollback status
 4. **You classify the returned R4, because the operator could not ask.** If the change it needs trips a stop class — an unapproved mutating step, a wider blast radius, a lost rollback, a relaxed gate — present it to the operator and wait. Otherwise rule on it, ledger the ruling, and re-dispatch with the ruling carried in the dispatch. An R4 is a report, not automatically an escalation; what makes it one is the stop-class test, not the label.
 
@@ -243,13 +255,14 @@ After each task completes (including review), update the plan file's `## Executi
 **After Task 1 completes:**
 ```markdown
 ## Execution Status
-- Task 1: [x] completed (commit abc1234)
+- Task 1: [x] completed (evidence: report reference)
 - Task 2: [ ] pending
 ```
 
-**Also update frontmatter:** Change `status: "pending"` to `status: "in_progress"` after the first task, and to `status: "completed"` after all tasks.
-
-**On resume:** When loading a plan that has `status: "in_progress"`, read the Execution Status section, skip completed tasks, and announce: "Resuming operation from Task [N]. Tasks 1-[N-1] previously completed."
+Set `status: in_progress` before work starts; capture the baseline before mutation.
+Set `completed` only after final verification and review. On resume use the
+contract and [references/resuming.md](references/resuming.md); revalidate the
+next task's prerequisite evidence and action gates even if it was dispatched before.
 
 ## Constructing Reviewer Prompts
 
@@ -259,7 +272,9 @@ Per-task reviews are task-scoped gates. The broad review happens once, at the fi
 - Do not ask a reviewer to re-run verifications the operator already ran on the same artifacts — the operator's report carries that evidence.
 - **Do not pre-judge findings for the reviewer.** Never instruct a reviewer to ignore or not flag a specific issue, and never pre-rate a finding's severity. If the prompt you are writing contains "do not flag," "don't treat X as a defect," "at most Minor," or "the plan chose" — stop: you are pre-judging, usually to spare yourself a review loop. Let the reviewer raise it and adjudicate it in the loop.
 - The **global-constraints block is the reviewer's attention lens.** Copy the binding requirements verbatim from the plan's Global Constraints section or the spec: exact values, exact formats, and the stated relationships between components ("same labels as X", "matches namespace Y"). The reviewer template already carries the process rules — the constraints block is for what THIS operation's spec demands.
-- **Hand the reviewer its diff as a file:** run `bash scripts/review-package PLAN_FILE BASE HEAD` and pass the printed path. The diff never enters your own context, and the reviewer sees the commit list, stat summary, and full diff in one Read. Use the recorded BASE — never `HEAD~1`.
+- Hand over the selected review input as files: the diff package for tracked
+  changes, or the task evidence report and read-only checks for evidence-only
+  tasks. Do not expose unrelated tasks or raw credentials in either input.
 - A dispatch prompt describes one task, not the session's history. Do not paste accumulated prior-task summaries into later dispatches — a fresh subagent needs its task brief, the interfaces it touches, and the global constraints. Nothing else.
 - **The dispatch carries the no-subagents contract** (it is in the operator and reviewer templates): a dispatched subagent never dispatches subagents — not helpers, and never a reviewer. Review arrives from you, after the report. Every reviewer a worker spawns duplicates the task review you dispatch anyway — a full extra review seat per task — and its verdict counts for nothing. It also breaks the approval chain: a sub-subagent inherits no bound from the prompt you wrote.
 - **The dispatch carries its negative scope.** Name the one target it may touch, the approved action, and the forbidden list — the adjacent destructive actions it must not take (reboot, restart, apply to a sibling host, hunt for a credential). A prompt that states only the goal leaves every adjacent mutation implicitly available.
@@ -297,10 +312,14 @@ IDs may be numeric, alphanumeric, or dotted (for example `6b`, `A1`, `2.1`).
 
 Everything you paste into a dispatch prompt — and everything a subagent prints back — stays resident in your context for the rest of the session and is re-read on every later turn. Hand artifacts over as files:
 
-- **Task brief:** before dispatching an operator, run `bash scripts/task-brief PLAN_FILE N` — it extracts the task's full text to a uniquely named file and prints the path. Compose the dispatch so the brief stays the single source of requirements: (1) one line on where this task fits; (2) the brief path, introduced as "read this first — your requirements, exact values verbatim"; (3) interfaces/decisions from earlier tasks the brief cannot know; (4) your resolution of any ambiguity; (5) the report-file path and report contract. Exact values (names, namespaces, commands) appear only in the brief.
+- **Task brief:** After satisfying the dispatch gates, run `bash scripts/task-brief PLAN_FILE N`. Use the path only from a successful extraction; on error, STOP and do not reuse an old brief. Do not dispatch a brief that contains any action not yet authorized. Compose the dispatch so the brief stays the single source of requirements: (1) one line on where this task fits; (2) the brief path, introduced as "read this first — your requirements, exact values verbatim"; (3) interfaces/decisions from earlier tasks the brief cannot know; (4) your resolution of any ambiguity; (5) the report-file path and report contract. Exact values (names, namespaces, commands) appear only in the brief.
 - **Report file:** name the operator's report file after the brief (`…/task-N-brief.md` → `…/task-N-report.md`) and put it in the dispatch. The operator writes the full report there and returns only status, commits, a one-line verification summary, and concerns.
-- **Reviewer inputs:** each reviewer gets the brief file, the report file, and the review-package path — plus the global constraints that bind the task.
-- **Without bash (e.g. some Codex setups):** the script is the fast path, not the requirement. Produce the same artifacts by hand — write the brief and report files from the plan, and create the review package with `git log --oneline`, `git diff --stat`, and `git diff -U10 BASE..HEAD` redirected to one uniquely named file under `.srepowers/sdd/<plan-basename>/`. Functionality, not the script, is what matters.
+- **Reviewer inputs:** each reviewer gets the brief, report and global constraints;
+  add the review-package path only for tracked artifact changes.
+- **Without Bash:** Verify the same boundaries and prepare the task brief and
+  report by hand. For tracked changes, validate the recorded Git range and
+  create the review package with `git log --oneline`, `git diff --stat`, and
+  `git diff -U10 BASE..HEAD`. For evidence-only tasks, use the report.
 
 ## Durable Progress
 
@@ -313,16 +332,13 @@ Conversation memory does not survive compaction. A controller that loses its pla
 - Create the ledger with its identity as the first line: `# SDO ledger — plan: <plan file path>`.
 - The ledger is your recovery map: the commits it names exist in git even when your context no longer remembers creating them. After compaction, trust the ledger and `git log` over your own recollection.
 - `git clean -fdx` will destroy the workspace (it's git-ignored scratch under `.srepowers/`); if that happens, recover from `git log`.
-- **Delete the workspace once the final review is clean.** Git history is the durable record; a workspace that outlives its plan is the stale-ledger hazard in waiting.
+- Clean up only after verified closeout and preservation of the plan's evidence, as specified in the final review procedure.
 
 ## Finish
 
-The final whole-operation review, the "Rulings I made" list, the
-plan-file evidence append, and the workspace deletion are one procedure:
-read [references/final-review.md](references/final-review.md) when every
-task is complete. Surface every ruling before you delete anything — a
-ruling that dies with the workspace was a decision made in secret, and an
-audit-trail gap. It ends with `srepowers-core:finishing-operation-branch`.
+Use [references/final-review.md](references/final-review.md) for the final
+review, rulings, durable evidence and workspace closeout. Finish the branch
+only if there are tracked artifacts; otherwise close against live evidence.
 
 ## Prompt Templates
 
@@ -395,7 +411,7 @@ lacks, and each item must be resolved before completion.
 - Proceed with unfixed issues
 - Dispatch multiple operator subagents in parallel (conflicts)
 - Make a subagent read the whole plan file (hand it its task brief — `bash scripts/task-brief` — instead)
-- Dispatch a reviewer without a review-package file (generate it first — `bash scripts/review-package PLAN_FILE BASE HEAD` — and name the printed path)
+- Skip the required review input: an actual diff for tracked changes or verifiable task evidence for planned no-commit tasks
 - Use `HEAD~1` as the review-package BASE (it truncates multi-commit tasks — use the BASE you recorded before dispatching)
 - Tell a reviewer what not to flag, or pre-rate a finding's severity in the dispatch ("treat it as Minor at most")
 - Re-dispatch a task the progress ledger already marks complete — check the ledger (and `git log`) after any compaction or resume
@@ -431,4 +447,5 @@ lacks, and each item must be resolved before completion.
 - **srepowers-core:test-driven-operation** - Subagents follow TDO for each operation
 
 **Completion:**
-- After all tasks complete, use `srepowers-core:finishing-operation-branch`
+- Verify operation-wide outcomes before marking the plan complete. Use
+  `srepowers-core:finishing-operation-branch` for tracked artifacts only.

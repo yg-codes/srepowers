@@ -5,29 +5,30 @@ is complete. Read this once, here — do not carry it from memory.
 
 ## The final whole-operation review
 
-The final whole-operation review uses a different template from the per-task
-ones: fill `srepowers-core:requesting-review-sre`'s `code-reviewer.md`, which
-judges production readiness across the whole branch. It gets a package too:
-run `bash /absolute/skill/scripts/review-package PLAN_FILE MERGE_BASE HEAD`
-from the execution working tree, not the installed skill directory (MERGE_BASE = the
-commit the branch started from, e.g. `git merge-base main HEAD`) and include
-the printed path, so the final reviewer reads one file instead of re-deriving
-the branch diff with git commands. Dispatch it on the most capable available
-model (see SKILL.md's Model Selection). Point it at the ledger's
-deferred-minor and parked lines so it can triage which must be fixed before
-merge.
+- **Tracked changes:** Fill `srepowers-core:requesting-review-sre`'s
+  `code-reviewer.md`. From the execution working tree, run
+  `bash /absolute/skill/scripts/review-package PLAN_FILE MERGE_BASE HEAD`
+  with the commit the branch started from. Include the printed package path
+  and verified live evidence for mixed operations.
+- **Evidence-only:** Do not use the Git-only template. Give a read-only reviewer
+  the approved scope, verified task and final outputs, prerequisites, recovery
+  and side-effect evidence. Ask for a closeout verdict and blockers, not a
+  merge/apply verdict. No dummy commit or empty diff.
+
+Use the most capable available reviewer. Include deferred and parked findings
+from the ledger in either path.
 
 If the final whole-operation review returns findings, dispatch **ONE** fix
 subagent with the complete findings list — not one fixer per finding
 (per-finding fixers each rebuild context and re-run checks). Then run
-exactly one scoped re-review of the fix wave
-(`bash /absolute/skill/scripts/review-package PLAN_FILE FIX_BASE HEAD` from
-the execution working tree over the fix range,
-[../re-review-prompt.md](../re-review-prompt.md)).
+exactly one scoped re-review of the fix wave using
+[../re-review-prompt.md](../re-review-prompt.md): a fix-range package for
+tracked changes or refreshed, independently verified evidence otherwise.
+Revalidate approval before any additional live effect.
 
 **An unresolved Critical or Important finding after that re-review is a
-stop, not a parking decision.** This is merge/deployment authorization, not
-execution: the six running-plan stop classes govern rulings *inside* the
+stop, not a parking decision.** This is authorization to merge or close out,
+not execution: the six running-plan stop classes govern rulings *inside* the
 approved envelope, and a known production-readiness defect sitting in the
 branch at merge time is outside it (stop class 3 already names a merge).
 Present it to the operator yourself — the finding, its impact, its failure
@@ -52,9 +53,7 @@ context it is also an audit-trail gap: the plan file and the ticket are
 where the record belongs, not a deleted scratch directory. Append the
 ruling list to the plan file's evidence section before the workspace goes.
 
-When the final whole-operation review is clean and its fixes are merged,
-delete this plan's workspace — git history is the durable record, and a
-workspace that outlives its plan is the stale-ledger hazard in waiting.
-Sibling directories belong to other plans; leave them alone.
-
-Then use `srepowers-core:finishing-operation-branch`.
+For tracked changes, use `srepowers-core:finishing-operation-branch`.
+For evidence-only plans, persist the final evidence in the plan's durable
+record. Only clean up this plan's workspace after review and durable closeout;
+leave sibling directories alone.

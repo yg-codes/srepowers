@@ -19,8 +19,8 @@ Load infrastructure operation plan, review critically, execute tasks in batches 
 | Use This When | vs. subagent-driven-operation |
 |---------------|------------------------------|
 | Separate session (can pause/resume) | Same session |
-| Human-in-the-loop between batches | Subagent executes autonomously |
-| Complex multi-environment operations | Single environment |
+| Human checkpoints between batches and at gated actions | Controller checks each action's required approvals before dispatch |
+| Best for tightly coupled or multi-environment operations | Best for mostly independent tasks |
 | High-risk changes need approval checkpoints | Lower risk, faster iteration |
 
 ## The Process
@@ -38,67 +38,45 @@ kubectl config get-contexts -o name
 
 ### Step 1: Load and Review Plan
 
-1. Read operation plan file
-2. Parse YAML frontmatter: extract `risk_level`, `environment`, `tasks_count`, `status`
-3. **Check for resume state:**
-   - If `status: "in_progress"` or `status: "completed"` in frontmatter, read `## Execution Status` section
-   - Identify completed tasks (marked `[x]`) and pending tasks (marked `[ ]`)
-   - Announce: "Resuming operation. Tasks 1-[N-1] completed. Starting from Task [N]."
-4. Review critically:
-   - Are verification commands clear?
-   - Are rollback steps documented?
-   - Are environment boundaries respected?
-5. If concerns: Raise them before starting
-6. If no concerns: Record the execution state and proceed
+1. Read the plan and its referenced spec. Follow the shared [execution contract](../writing-operation-plans/execution-contract.md) for legacy and version 2 plans.
+2. Validate scope, task IDs and prerequisites, required gates, recovery, and execution status before any action. A structural check is not permission to execute.
+3. **Check resume state:** terminal plans do not dispatch tasks. Reconcile the task IDs, batch checkpoint decisions and evidence with actual state. Report the next candidate and STOP on a mismatch. If a batch was verified but its checkpoint decision is missing, reopen the checkpoint instead of replaying the batch or starting the next one.
+4. Raise unresolved targets, unapproved work, missing recovery, or ambiguous verification before proceeding.
 
 ### Step 2: Pre-Execution Safety Check
 
-Before executing any operations:
-
-```bash
-# Verify current environment
-git branch --show-current
-kubectl config get-contexts -o name
-
-# Check for active incidents
-kubectl --context <context> get events --all-namespaces --field-selector type=Warning | head -10
-```
-
-**If incidents in progress:** STOP. Report and defer operation.
+Confirm the worktree, ref, resolved target, and action scope. Use only the
+plan's scoped pre-checks for baseline and incident status. For Kubernetes, pin
+`kubectl --context <context>` and namespace/resource selectors as applicable.
+Do not run a generic cluster-wide probe or query a production target without
+its required approval. If incidents are in progress, stop and report.
 
 ### Step 3: Execute Batch
 
-**Default: First 3 tasks or first environment**
+**Default:** up to 3 tasks in one environment, ending before the next unmet
+prerequisite or human gate. This applies to the initial batch too.
 
-For each task, follow **test-driven-operation** discipline:
-1. RED: Define verification or baseline before execution
-2. Verify RED or baseline: Run and watch it fail when target state is absent/broken, or capture baseline when failure is not meaningful
-3. GREEN: Execute minimal operation
-4. Verify GREEN: Confirm success
-5. Check side effects
+For each task, re-resolve its actual target, recheck prerequisites, and honor
+the contract's [action gates](../writing-operation-plans/execution-contract.md#before-acting-or-dispatching).
+Record `in_progress` before starting and capture a baseline before any
+mutation. Read-only tasks verify and record observations without an apply or commit. Mutating tasks follow TDO:
+verify RED or baseline, show the preview or obtain the required no-preview
+approval, check recovery readiness, stop for any gated action, then execute,
+verify GREEN and check side effects.
 
 ### Step 4: Batch Verification
 
-After completing batch:
-
-```bash
-# Verify changes from this batch
-kubectl --context <context> get <resources> -n <namespace>
-
-# Check for errors in affected components
-kubectl --context <context> logs -n <namespace> -l <label> --tail=20
-
-# Verify dependent services still healthy
-kubectl --context <context> get pods --all-namespaces | grep -v Running
-```
+After the batch, verify the target and affected adjacent services using the
+plan's scoped checks and expected outputs. Do not widen query scope to get a
+pass. Confirm the checks' authorization before running them.
 
 **Update execution state in plan file:**
-- Mark completed tasks as `[x] completed (commit SHA)`
-- Update frontmatter `status: "in_progress"`
+- Mark each verified task `[x] completed (evidence: reference)` promptly. Cite a commit only if there is one.
+- Keep `status: in_progress` through final verification; a batch summary is not completion evidence.
 
 ### Step 5: Report and Checkpoint
 
-```
+```text
 Batch X Complete
 
 Tasks: Task N ✅, Task N+1 ✅, Task N+2 ✅
@@ -111,17 +89,24 @@ Infrastructure State:
 Ready for:
 1. Review current state
 2. Approve next batch
-3. Rollback if issues
+3. Decide recovery if issues
 
-Say "continue" to proceed.
-Say "rollback" to revert this batch.
+Say "continue" to review the next batch; it does not approve a gated action.
+If recovery is needed, confirm the exact procedure and target.
 ```
+
+Record the operator's batch decision next to the evidence (batch boundary,
+reviewed results, and decision). On resume a missing decision leaves this
+checkpoint pending. This decision is distinct from any action-specific gate.
 
 ### Step 6: Continue or Complete
 
-**If more tasks:** Wait for approval, execute next batch
+**If more tasks:** Wait for the checkpoint decision. Before the next batch,
+revalidate the target, relevant prerequisite evidence, and action approvals.
 
-**If all complete:** Final verification, update frontmatter `status: "completed"`, update Requirements Traceability status, use `finishing-operation-branch`
+**If all tasks are verified:** Run the authorized final checks and update Execution
+Status, Requirements Traceability and frontmatter. Use `finishing-operation-branch`
+if there are branch artifacts; otherwise record the final infrastructure evidence.
 
 ## Deviation Handling
 
@@ -130,22 +115,22 @@ When unexpected situations arise during task execution:
 | Rule | Type | Action | Max Retries |
 |------|------|--------|-------------|
 | **R1 - Minor bug** | Auto-fix | Fix, re-verify, continue | 3 |
-| **R2 - Missing info** | Auto-resolve | Read adjacent files, infer, continue | 3 |
-| **R3 - Verification drift** | Auto-adapt | Adjust expected output, re-verify | 3 |
-| **R4 - Scope/arch change** | **STOP** | Present to human, await approval | N/A |
+| **R2 - Missing info** | Resolve from evidence | Read authoritative sources; stop if unresolved | 3 |
+| **R3 - Output format drift** | Adjust parsing only | Keep the approved pass condition; stop if that condition changes or fails | 3 |
+| **R4 - Scope, state or gate change** | **STOP** | Reconcile live state and present the decision to the operator | N/A |
 
-**After 3 failed R1-R3 retries:** Escalate to R4. Report what was tried and what's needed.
+Retries apply only to non-mutating checks or local edits within the approved
+scope. Do not retry a failed or interrupted mutation until its actual effects
+are reconciled and continuing is approved.
 
 **Scope boundary:** Do not auto-fix pre-existing issues unrelated to the current task.
 
 ## Environment Promotion
 
-For multi-environment operations (sit → uat → prod):
-
-| From | To | Verification Required | Approval |
-|------|-----|----------------------|----------|
-| sit | uat | All checks pass in sit | Standard |
-| uat | prod | All checks pass in uat | **Explicit required** — ask user directly: "All UAT checks passed. Confirm promotion to prod?" |
+Follow the promotion and exact-target approval rules in the execution
+contract. Before UAT → PROD, confirm fresh UAT results for the exact revision
+and ask the operator to approve the specific production action. Apply this
+at the boundary, not merely after a batch report.
 
 ## Stop and Rollback
 
@@ -156,17 +141,10 @@ For multi-environment operations (sit → uat → prod):
 - Active incident detected
 - Instruction unclear
 
-**Rollback immediately when:**
-- Service unavailable
-- Error rates increase
-- Data integrity issues
-
-**Rollback procedure:**
-1. Stop current batch
-2. Execute rollback commands from plan
-3. Verify rollback success
-4. Document what happened
-5. Resume only after root cause understood
+An unavailable service, rising errors, or data integrity issue requires immediate
+containment or recovery assessment, not unconditional rollback. Reconcile actual
+state and follow the contract's approved undo, restore/rebuild, containment, or
+escalation path. Verify the result and record it before resuming.
 
 ## Integration
 
@@ -174,4 +152,4 @@ For multi-environment operations (sit → uat → prod):
 - **using-git-worktrees-sre** - Set up isolated workspace
 - **writing-operation-plans** - Creates the plan this skill executes
 - **test-driven-operation** - Execute each operation with verification
-- **finishing-operation-branch** - Complete after all batches
+- **finishing-operation-branch** - Close out after final verification if there are branch artifacts

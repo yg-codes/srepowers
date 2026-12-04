@@ -1,13 +1,13 @@
 # Task Reviewer Prompt Template
 
 Use this template when dispatching a task reviewer subagent for an
-infrastructure operation. The reviewer reads the task's review package once and
-returns two verdicts: **spec compliance** and **artifact quality**. One
-reviewer, one diff read, both verdicts — a fix dispatch clears them together.
+infrastructure operation. The reviewer returns two verdicts: **spec compliance**
+and **artifact quality**. For planned no-commit tasks, use evidence-only review
+of the brief and recorded observations.
 
 **Purpose:** Verify one operation task did exactly what was requested (nothing
-more, nothing less) and produced well-built, safe artifacts (valid, clean,
-reversible, evidence-backed).
+more, nothing less) and produced safe, verifiable results with the recovery
+path appropriate to the task.
 
 This is a task-scoped gate, not the final merge review — a broad
 whole-operation review runs separately after all tasks are complete (see
@@ -38,13 +38,15 @@ Subagent (general-purpose):
 
     ## Review Package Under Review
 
-    **Base:** [BASE_SHA]
-    **Head:** [HEAD_SHA]
-    **Package file:** [DIFF_FILE]
+    [DIFF_FILE with BASE and HEAD, or evidence-only and the scoped evidence reference]
 
-    Read the review package once — it contains the commit list, a change-stat
-    summary, and the full diff with surrounding context, and it is your view of
-    the change. The diff's context lines ARE the changed files: do not Read a
+    For evidence-only review, check the exact observed target, operations (if any),
+    before/after evidence or read-only result, and verification quality against the
+    brief and global constraints. Do not request or fabricate a diff. Return both
+    verdicts and flag anything the controller must independently verify.
+
+    For tracked changes, read the package once — commit list, change-stat
+    summary and diff with surrounding context. The diff's context lines ARE the changed files: do not Read a
     changed file separately unless a hunk you must judge is cut off
     mid-resource — and say so in your report. Use the recorded per-task BASE
     (never `HEAD~1`, which drops all but the last commit of a multi-commit
@@ -109,7 +111,7 @@ Subagent (general-purpose):
 
     ## Part 1: Spec Compliance
 
-    Compare the diff against What Was Requested.
+    Compare the supplied diff or evidence against What Was Requested.
 
     The brief is a requirements document, not an exhaustive list of every
     input, environment condition, or operational edge. Where it is silent,
@@ -197,9 +199,8 @@ Subagent (general-purpose):
 
     - ✅ Spec compliant | ❌ Issues found: [what's missing/extra/misunderstood,
       with file:line references]
-    - ⚠️ Cannot verify from diff: [requirements you could not verify from the
-      diff alone, and what the controller should check — report alongside the
-      ✅/❌ verdict for everything you could verify]
+    - ⚠️ Cannot verify from diff or evidence: [requirements you could not verify
+      from the supplied material, and what the controller should check]
 
     ### Strengths
     [What's well done? Be specific.]
@@ -234,12 +235,8 @@ Subagent (general-purpose):
   already in this template)
 - `[REPORT_FILE]` — REQUIRED: the file the operator wrote its detailed report
   to
-- `[BASE_SHA]` — commit before this task (the recorded per-task BASE)
-- `[HEAD_SHA]` — current commit
-- `[DIFF_FILE]` — REQUIRED: the review-package path the controller wrote
-  (`bash /absolute/skill/scripts/review-package PLAN_FILE BASE HEAD` from the
-  execution working tree prints the unique path it wrote; the package never
-  enters the controller's context)
+- `[DIFF_FILE]` — required for tracked changes: package path and recorded
+  BASE/HEAD. For evidence-only tasks, give the scoped report/evidence instead.
 
 **Reviewer returns:** Spec Compliance verdict (✅/❌/⚠️), Strengths, Issues
 (Critical/Important/Minor), Task quality verdict.
