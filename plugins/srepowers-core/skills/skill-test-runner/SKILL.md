@@ -56,6 +56,7 @@ tool_responses:                 # every tool call the skill would make, pre-answ
 assertions:
   - type: required_section | numeric_within_tolerance | required_table_column | llm_judge
     ...
+structure_check: <repo-relative checker command, optional>   # run on the captured output, Step 5a
 golden_output: |
   <reference output — the llm_judge compares substance against this>
 ```
@@ -152,10 +153,27 @@ prompt. Capture the full returned text.
 | `numeric_within_tolerance` | extract via `pattern` (one capture group); pass if `abs(actual-expected)/expected <= tolerance_pct/100` | `expected=<e> got=<a>`, or `pattern not found in output` |
 | `required_table_column` | a markdown table under `section` has a header matching `column` (case-insensitive) | `Table in '<section>' missing column: <column>` |
 | `llm_judge` | score the output 0.0–1.0 against `rubric`, using `golden_output` as reference; pass if `>= pass_threshold` | `LLM judge score: <s> (threshold: <t>)` |
+| `structure_check` (fixture key) | the declared checker exits `0` on the captured output (Step 5a) | `Structure check failed: <checker stderr>` |
 
 For `llm_judge`, score it yourself — do **not** spawn another sub-agent. Judge
 whether the output covers the required topics, reasons soundly, and reaches the
 golden's key conclusions. **Match substance, not wording.**
+
+### Step 5a — Structure check (when the fixture declares one)
+
+A fixture whose output is a structured document may declare
+`structure_check: <command>` so the per-item contract is enforced mechanically
+instead of by one keyword. Write the captured output to a temp file, run the
+command **from the repo root** with that path as its last argument, and treat
+the exit code as one more assertion: `0` passes; anything else fails with the
+checker's stderr as the detail. The command is a repo-relative checker such as
+a skill's `scripts/validate-*.py`; it reads the output and never runs it.
+
+The checker validates the document, not its chat presentation: before running
+it, drop anything before the document's first level-1 heading and remove a code fence that wraps the
+whole document (the agent's reply often carries a
+short introduction or wraps the file content). Do not otherwise edit the
+output — a defect inside the document is the finding.
 
 ### Step 6 — Report
 

@@ -42,6 +42,13 @@ structural validation and a gate label do **not** authorize any action.
   policy or the plan requires a checkpoint. Add `STOP: <label>` immediately
   before the gated step and state the checks and precise action to approve.
   A diagram, when needed, depicts these controls; it cannot replace them.
+- A task may reference a reusable runbook instead of restating it. Declare
+  `**Runbook:** <repo path>`, `**Runbook Revision:** <commit SHA>` and
+  `**Runbook Scope:** <phases or steps this task covers>` together, in the task
+  header. The controller resolves the runbook at that revision, keeps the
+  task's target and approved action scope, and still applies the task's own
+  gate before dispatching — the reference widens nothing. The runbook's own
+  document contract is `srepowers-core:sre-runbook`.
 
 **Structure check:** With Python, PyYAML and Bash already available, run
 `python3 /absolute/path/to/writing-operation-plans/scripts/validate-plan.py PLAN_FILE`.

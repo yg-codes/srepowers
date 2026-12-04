@@ -98,6 +98,8 @@ linted.
 | `golden-content-after-footer` | WARN | the rubric requires the output to *end with* a literal, and the golden continues past it — so the golden fails the fixture's own rubric item |
 | `golden-misses-rubric-footer` | WARN | the rubric requires the output to *end with* a literal the golden does not contain at all. `golden-misses-required-section` does not cover this — it only inspects `required_section` values, never `llm_judge` literals |
 | `tool-response-missing-keys` | WARN | a `tool_responses` entry lacks tool / match_on / response |
+| `structure-check-not-a-command` | WARN | `structure_check` is empty or not a command string — the runner's Step 5a could not run it |
+| `structure-check-script-missing` | WARN | `structure_check` names no existing repo-relative script — the runner would fail the fixture on every run |
 | `missing-tool-responses` | INFO | fixture mocks nothing — legal, but a skill that calls tools needs mocks |
 | `bash-response-no-exit-code` | INFO | a `tool: bash` mock without an `(exit code: N)` line — store convention, and exit codes are load-bearing for ops skills |
 | `paraphrase-brittle-required-section` | INFO | a multi-word `required_section` matched only in golden prose — not on a heading line, not verbatim in any mocked response — so a correct output phrased differently would fail it. Exact commands and flags enforced deliberately are fine; concept phrases belong in the `llm_judge` rubric |

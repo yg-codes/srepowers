@@ -1,51 +1,74 @@
 #!/usr/bin/env bash
-# Test: sre-runbook skill
-# Verifies that the skill creates structured SRE runbooks
+# Content wiring and safety invariants for sre-runbook. Behavior is covered by
+# the skill's offline suites (validate-runbook, skill examples) and by the eval
+# fixtures, whose goldens the contract checker validates.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-source "$SCRIPT_DIR/test-helpers.sh"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+CORE="$ROOT/plugins/srepowers-core/skills"
+SKILL="$CORE/sre-runbook/SKILL.md"
+README="$CORE/sre-runbook/README.md"
+FIXTURES="$ROOT/evals/fixtures/sre-runbook"
 
-echo "=== Test: sre-runbook skill ==="
-echo ""
+require() {
+  [ "${1:-}" = "--" ] && shift
+  if ! rg -q -- "$1" "$2"; then
+    printf '[FAIL] %s: %s\n' "$(basename "$2")" "$1" >&2
+    return 1
+  fi
+}
 
-# Test 1: Verify skill is recognized
-echo "Test 1: Skill recognition..."
+refuse() {
+  [ "${1:-}" = "--" ] && shift
+  if rg -q -- "$1" "$2"; then
+    printf '[FAIL] %s must not contain: %s\n' "$(basename "$2")" "$1" >&2
+    return 1
+  fi
+}
 
-output=$(run_claude "What is the sre-runbook skill? Describe its purpose briefly." 30)
+errors=0
+# Shared safety semantics come from the operation-plan contract; the checker is wired in.
+require 'execution-contract\.md' "$SKILL" || errors=$((errors + 1))
+require 'validate-runbook\.py' "$SKILL" || errors=$((errors + 1))
+require 'validate-runbook\.py' "$README" || errors=$((errors + 1))
 
-if assert_contains "$output" "sre-runbook\|SRE.*Runbook\|SRE.*runbook" "Skill is recognized"; then
-    : # pass
-else
-    exit 1
+# Fail-closed, bounded, non-interactive commands and the two-document separation.
+for term in 'sudo -n' 'BatchMode=yes' '--max-time' 'STOP:' 'Pending — not yet executed' 'execution record' 'Recovery Type'; do
+  require -- "$term" "$SKILL" || errors=$((errors + 1))
+done
+for status in pending passed failed blocked skipped unknown; do
+  require -- "\`$status\`" "$SKILL" || errors=$((errors + 1))
+done
+for type in read-only reversible recoverable irreversible; do
+  require -- "\`$type\`" "$SKILL" || errors=$((errors + 1))
+done
+
+# `--no-block` is documented only as asynchronous submission, never as a no-prompt flag.
+rg -q -U -- '`--no-block` only\n  queues the job' "$SKILL" || {
+  echo "[FAIL] SKILL.md does not describe --no-block as job submission" >&2
+  errors=$((errors + 1))
+}
+
+# The superseded guidance must not survive in the skill or its README.
+refuse 'Use `--yes`, `--force`, `--batch` flags' "$SKILL" || errors=$((errors + 1))
+refuse -- '--force' "$README" || errors=$((errors + 1))
+refuse 'Skip host key prompt' "$SKILL" || errors=$((errors + 1))
+refuse 'StrictHostKeyChecking=no' "$README" || errors=$((errors + 1))
+refuse 'for graceful failure handling' "$SKILL" || errors=$((errors + 1))
+refuse 'Part 0: Dry-Run Validation' "$SKILL" || errors=$((errors + 1))
+
+# Every fixture enforces the per-step contract mechanically; the runner and the linter know the key.
+count=0
+for fixture in "$FIXTURES"/*.yaml; do
+  count=$((count + 1))
+  require '^structure_check: python3 plugins/srepowers-core/skills/sre-runbook/scripts/validate-runbook\.py --strict$' "$fixture" || errors=$((errors + 1))
+done
+if [ "$count" -lt 5 ]; then
+  echo "[FAIL] expected at least 5 sre-runbook fixtures, found $count" >&2
+  errors=$((errors + 1))
 fi
+require 'structure_check' "$CORE/skill-test-runner/SKILL.md" || errors=$((errors + 1))
+require 'structure-check-script-missing' "$CORE/fixture-lint/SKILL.md" || errors=$((errors + 1))
 
-echo ""
-
-# Test 2: Command/Expected/Result format
-echo "Test 2: Command/Expected/Result format..."
-
-output=$(run_claude "In the sre-runbook skill, what three mandatory sections must every step include?" 30)
-
-if assert_contains "$output" "Command.*Expected.*Result\|Command\|Expected\|Result" "Uses Command/Expected/Result format"; then
-    : # pass
-else
-    exit 1
-fi
-
-echo ""
-
-# Test 3: Verification and rollback sections
-echo "Test 3: Verification and rollback sections..."
-
-output=$(run_claude "In the sre-runbook skill, does it include verification steps and how are the steps organized into parts?" 30)
-
-if assert_contains "$output" "Verification\|verification\|Pre-check\|Post-check" "Verification sections included"; then
-    : # pass
-else
-    exit 1
-fi
-
-echo ""
-
-echo "=== All sre-runbook skill tests passed ==="
+[ "$errors" -eq 0 ]
+printf '[PASS] sre-runbook wiring and safety invariants hold (%s fixtures)\n' "$count"

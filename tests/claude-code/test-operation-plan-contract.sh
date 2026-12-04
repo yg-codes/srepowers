@@ -21,5 +21,9 @@ require 'evidence-only' "$SKILLS/subagent-driven-operation/task-reviewer-prompt.
 require 'evidence-only' "$SKILLS/subagent-driven-operation/re-review-prompt.md" || errors=$((errors + 1))
 require 'evidence-only' "$SKILLS/subagent-driven-operation/references/final-review.md" || errors=$((errors + 1))
 require '### [0-9]+\. Recovery' "$SKILLS/writing-operation-plans/plan-checker-prompt.md" || errors=$((errors + 1))
+# Runbooks share the safety semantics without the plan schema; a task may pin one.
+require 'execution-contract\.md' "$SKILLS/sre-runbook/SKILL.md" || errors=$((errors + 1))
+require '\*\*Runbook:\*\*' "$SKILLS/writing-operation-plans/execution-contract.md" || errors=$((errors + 1))
+require 'Runbook Revision' "$SKILLS/writing-operation-plans/SKILL.md" || errors=$((errors + 1))
 [ "$errors" -eq 0 ]
 printf '[PASS] shared operation-plan contract and evidence-only review are wired\n'

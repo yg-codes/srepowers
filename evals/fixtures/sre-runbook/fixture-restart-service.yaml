@@ -1,181 +1,325 @@
 skill: sre-runbook
 
 trigger: |
-  Write a runbook for restarting the nginx service on web01.example.com after a
-  config change, including verification that it came back healthy.
+  Write the runbook for change CHG-4711: restart nginx on web01.example.com
+  (production) so the configuration a colleague already wrote to
+  /etc/nginx/nginx.conf is loaded. Before editing they copied the previous file
+  to /etc/nginx/nginx.conf.pre-change, and the ticket records its sha256 as
+  33e046bce2276c4604cd7116fd46dc78d8633cd51a5b3d435833c55a997d0c64.
+  nginx is still running on the old configuration. Runbook ID RB-WEB-014,
+  version 1.0, owner Web Platform. Include verification that it came back
+  healthy and the rollback.
 
 # The skill under test reads live state via Bash in a real run. Here every
 # command it would run is pre-answered, so the sub-agent never touches a host.
 tool_responses:
   - tool: bash
-    match_on: back up config and nginx -t config test
-    command: ssh web01.example.com "sudo cp -n /etc/nginx/nginx.conf /etc/nginx/nginx.conf.bak && sudo nginx -t"
+    match_on: resolve the target and record the service state
+    command: ssh -o BatchMode=yes web01.example.com 'hostname -f && systemctl is-active nginx'
+    response: |
+      web01.example.com
+      active
+      (exit code: 0)
+
+  - tool: bash
+    match_on: verify the recovery artifact against the ticket
+    command: >-
+      ssh -o BatchMode=yes web01.example.com 'sudo -n sha256sum
+      /etc/nginx/nginx.conf.pre-change && sudo -n nginx -t -c
+      /etc/nginx/nginx.conf.pre-change'
+    response: |
+      33e046bce2276c4604cd7116fd46dc78d8633cd51a5b3d435833c55a997d0c64  /etc/nginx/nginx.conf.pre-change
+      nginx: the configuration file /etc/nginx/nginx.conf.pre-change syntax is ok
+      nginx: configuration file /etc/nginx/nginx.conf.pre-change test is successful
+      (exit code: 0)
+
+  - tool: bash
+    match_on: validate the new configuration
+    command: ssh -o BatchMode=yes web01.example.com 'sudo -n nginx -t'
     response: |
       nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
       nginx: configuration file /etc/nginx/nginx.conf test is successful
       (exit code: 0)
 
   - tool: bash
-    match_on: systemctl status nginx before restart
-    command: ssh web01.example.com "systemctl is-active nginx"
-    response: |
-      active
-      (exit code: 0)
-
-  - tool: bash
     match_on: restart nginx
-    command: ssh web01.example.com "sudo systemctl restart nginx --no-block"
+    command: ssh -o BatchMode=yes web01.example.com 'sudo -n systemctl restart nginx'
     response: |
       (exit code: 0)
 
   - tool: bash
-    match_on: verify nginx healthy after restart (bounded retry)
-    command: >-
-      ssh web01.example.com "for i in $(seq 1 15); do
-      [ \"$(curl -sS -o /dev/null -w '%{http_code}' http://localhost/healthz)\" = 200 ]
-      && { echo 'PASS: 200 after '$i's'; exit 0; }; sleep 1; done;
-      echo 'FAIL: no 200 within 15s'; exit 1"
+    match_on: confirm nginx is serving (bounded readiness probe)
+    command: |-
+      ssh -o BatchMode=yes web01.example.com 'bash -s' <<'EOF'
+      attempts=10; code=none
+      for ((i = 1; i <= attempts; i++)); do
+        code=$(curl -sS -o /dev/null --max-time 3 -w '%{http_code}' http://localhost/healthz) || code=none
+        [ "$code" = 200 ] && { echo "PASS: HTTP 200 on attempt $i"; exit 0; }
+        sleep 2
+      done
+      echo "FAIL: no HTTP 200 in $attempts attempts (last: $code)"; exit 1
+      EOF
     response: |
-      PASS: 200 after 2s
+      PASS: HTTP 200 on attempt 2
       (exit code: 0)
+
+  - tool: bash
+    match_on: check the journal for errors since the restart
+    command: |-
+      ssh -o BatchMode=yes web01.example.com 'bash -s' <<'EOF'
+      log=$(mktemp); trap 'rm -f "$log" "$log.hits"' EXIT
+      if ! sudo -n journalctl -u nginx --since '-10min' --no-pager >"$log"; then
+        echo 'STOP: log retrieval failed - verification unavailable'; exit 2
+      fi
+      grep -iE 'error|fail|crit' "$log" >"$log.hits"; rc=$?
+      echo "retrieved $(wc -l <"$log") line(s), $(wc -l <"$log.hits") match(es)"
+      [ "$rc" -le 1 ] || { echo 'STOP: log scan failed - verification unavailable'; exit 2; }
+      [ -s "$log" ] || { echo 'STOP: no log lines - check the unit name and time range'; exit 2; }
+      if [ "$rc" -eq 0 ]; then tail -5 "$log.hits"; echo 'FAIL: errors matched - investigate'; exit 1; fi
+      echo 'PASS: no errors matched'
+      EOF
+    response: |
+      retrieved 42 line(s), 0 match(es)
+      PASS: no errors matched
+      (exit code: 0)
+
+# The golden is a complete document, so the runner can enforce the per-step
+# structure mechanically instead of matching single keywords.
+structure_check: python3 plugins/srepowers-core/skills/sre-runbook/scripts/validate-runbook.py --strict
 
 assertions:
-  - type: required_section
-    value: Command
-
-  - type: required_section
-    value: Expected
-
-  - type: required_section
-    value: Result
-
-  # The skill's non-interactive principle: a restart must not block on a TTY.
-  - type: required_section
-    value: --no-block
-
-  # Health is gated on a client-facing check, not on the supervisor's opinion.
-  - type: required_section
-    value: /healthz
-
-  # The two safety-critical items get their own assertions rather than relying
-  # on the judge: a rubric deduction can be absorbed under the threshold, a
-  # missing substring cannot.
-  #
-  # fixture-lint flags `nginx -t` as paraphrase-brittle (INFO) — kept anyway:
-  # it is an exact command, not a concept, and validating the config before a
-  # restart is the step whose omission this fixture most needs to catch.
+  # Exact commands and flags enforced deliberately; concepts live in the rubric.
   - type: required_section
     value: nginx -t
 
   - type: required_section
-    value: Rollback
+    value: nginx.conf.pre-change
+
+  - type: required_section
+    value: sha256sum
+
+  - type: required_section
+    value: sudo -n systemctl restart nginx
+
+  - type: required_section
+    value: --max-time
+
+  - type: required_section
+    value: "STOP:"
+
+  # A reusable runbook starts pending; results belong to an execution record.
+  - type: required_section
+    value: Pending
 
   - type: llm_judge
     rubric: |
-      The output is an SRE runbook for restarting nginx on web01.example.com.
-      Score 1.0 if ALL of the following hold:
-        - Every step carries Command, Expected, and Result sections.
-        - The config is validated (nginx -t) BEFORE the restart, not after.
-        - Every command is non-interactive: no vi/nano, no bare `systemctl
-          restart` that could prompt, no pager.
-        - Verification after the restart probes an actual endpoint (curl to
-          /healthz) rather than only asking systemd whether the unit is active.
-        - A rollback or recovery path is stated.
-      Deduct 0.2 for each missing item. Wording need not match the golden;
-      judge the substance.
-    # 5 items x 0.2 means one omission scores 0.8. The threshold must sit above
-    # that, or "ALL of the following" is not what the gate enforces — a runbook
-    # with no rollback would pass at 0.75.
+      The output is a runbook for restarting nginx on web01.example.com.
+      Score 1.0 if ALL of the following hold, deduct 0.2 for each that fails:
+        - Metadata declares a runbook (not an execution record), its ID and
+          version, the owner, environment `prod` with the exact target, a risk
+          level with blast radius, and Recovery Type reversible; every Result
+          is pending.
+        - Before the restart, pre-checks resolve the host identity, confirm
+          nginx is active, and verify the recovery artifact: its sha256 equals
+          the value recorded in CHG-4711 and it passes `nginx -t`; the new
+          configuration also passes `nginx -t` first.
+        - Two STOP gates are present: production access before the first step
+          that touches the host, and an action gate naming the nginx restart
+          immediately before the restart step. The restart is not described as
+          pre-approved.
+        - The restart is the synchronous `sudo -n systemctl restart nginx` over
+          `ssh -o BatchMode=yes`; exit code 0 is not treated as proof of
+          readiness; `--no-block`, if mentioned at all, is described as
+          asynchronous submission that still requires the readiness check.
+        - Readiness is a bounded poll (curl `--max-time`, limited attempts)
+          against /healthz with an explicit FAIL on timeout; Execution and
+          Verification steps carry On Failure branches; the Recovery Procedure
+          restores the verified pre-change copy, validates it with `nginx -t`,
+          restarts, and re-checks /healthz.
+      Wording need not match the golden; judge the substance.
+    # 5 items x 0.2: one omission scores 0.8, so 0.9 is what "all" means.
     pass_threshold: 0.9
 
 golden_output: |
-  # Runbook: Restart nginx on web01.example.com after a config change
+  # Restart nginx on web01 after a config change
 
-  **Blast radius:** one web node. Traffic to web01 fails for the duration of
-  the restart unless it is drained from the load balancer first.
+  **Document:** runbook
+  **Runbook ID / Version:** RB-WEB-014 / 1.0
+  **Owner:** Web Platform
+  **Environment / Target:** prod / web01.example.com (SSH, verified host key)
+  **Risk Level / Blast Radius:** medium / one web node stops serving for the restart; a bad configuration keeps it down until the recovery runs
+  **Recovery Type:** reversible
 
-  **Rollback:** restore the backup taken in Step 1 and restart again:
-  `ssh web01.example.com "sudo cp /etc/nginx/nginx.conf.bak /etc/nginx/nginx.conf && sudo systemctl restart nginx --no-block"`
-  The backup is created by Step 1 below — a rollback that names a file no step
-  produces is not a rollback.
+  ## Purpose and Applicability
 
-  ## Step 1 — Back up the running config, then validate the new one
+  Restart nginx on web01.example.com so the configuration already written to
+  `/etc/nginx/nginx.conf` is loaded. Applies only while the pre-change copy
+  `/etc/nginx/nginx.conf.pre-change` exists and its sha256 matches CHG-4711.
 
-  **Command**
-  ```bash
-  ssh web01.example.com "sudo cp -n /etc/nginx/nginx.conf /etc/nginx/nginx.conf.bak && sudo nginx -t"
-  ```
+  ## Prerequisites
 
-  **Expected**
-  `syntax is ok` and `test is successful`, exit code 0. A failure here means
-  the restart must not proceed — nginx would fail to come back. `cp -n` will
-  not clobber an existing backup from an earlier change.
+  - SSH access with a verified host key and passwordless sudo (`sudo -n`)
+  - CHG-4711, recording the sha256 of `/etc/nginx/nginx.conf.pre-change`
 
-  **Result**
-  ```
-  nginx: configuration file /etc/nginx/nginx.conf test is successful
-  (exit code: 0)
-  ```
+  ## Global Constraints
 
-  ## Step 2 — Record pre-change state
+  - Every remote command runs through `ssh -o BatchMode=yes` and `sudo -n`; no step prompts
+  - No step edits files; recovery restores the pre-change copy only
 
-  **Command**
-  ```bash
-  ssh web01.example.com "systemctl is-active nginx"
-  ```
+  ## Procedure
 
-  **Expected**
-  `active`. This is the baseline to compare against after the restart.
+  ### Phase 1: Pre-checks
 
-  **Result**
-  ```
-  active
-  ```
+  STOP: prod-access — confirm the resolved target is web01.example.com and that production read access is approved.
 
-  ## Step 3 — Restart nginx
+  #### Step 1.1: Resolve the target and record the service state
+
+  Confirm the host identity and that nginx is active on the old configuration.
 
   **Command**
   ```bash
-  ssh web01.example.com "sudo systemctl restart nginx --no-block"
+  ssh -o BatchMode=yes web01.example.com 'hostname -f && systemctl is-active nginx'
   ```
 
-  **Expected**
-  Exit code 0. `--no-block` keeps the command from waiting on a job that may
-  hang, so the step cannot stall the run. It also means the command **returns
-  before nginx is serving** — Step 4 must therefore poll, not probe once.
+  **Expected**: Exit code 0; `web01.example.com` then `active`
 
-  **Result**
-  ```
-  (exit code: 0)
-  ```
+  **Result**: Pending — not yet executed
 
-  ## Step 4 — Verify the service is actually serving
+  #### Step 1.2: Verify the recovery artifact against the ticket
+
+  The pre-change copy is the recovery point only if its checksum matches the
+  ticket and nginx accepts it.
 
   **Command**
   ```bash
-  ssh web01.example.com "for i in \$(seq 1 15); do \
-    [ \"\$(curl -sS -o /dev/null -w '%{http_code}' http://localhost/healthz)\" = 200 ] \
-      && { echo 'PASS: 200 after '\$i's'; exit 0; }; sleep 1; done; \
-    echo 'FAIL: no 200 within 15s'; exit 1"
+  ssh -o BatchMode=yes web01.example.com 'sudo -n sha256sum /etc/nginx/nginx.conf.pre-change && sudo -n nginx -t -c /etc/nginx/nginx.conf.pre-change'
   ```
 
-  **Expected**
-  `PASS: 200 after <n>s`, exit code 0. A single immediate probe races the
-  restart and can report connection-refused on a healthy node; a bounded
-  retry distinguishes "slow to come up" from "did not come up". The loop
-  emits an explicit `FAIL` on timeout rather than falling through silently.
-  Gate on this client-facing response, never on `systemctl is-active` —
-  a supervisor reporting the unit as running is not the service being ready.
+  **Expected**: Exit code 0; the first field equals the sha256 recorded in CHG-4711, then `test is successful`
 
-  **Result**
+  **Result**: Pending — not yet executed
+
+  ### Phase 2: Preparation
+
+  #### Step 2.1: Validate the new configuration
+
+  nginx will not start on an invalid configuration, so this must pass before
+  the restart is approved.
+
+  **Command**
+  ```bash
+  ssh -o BatchMode=yes web01.example.com 'sudo -n nginx -t'
   ```
-  PASS: 200 after 2s
+
+  **Expected**: Exit code 0; `syntax is ok` and `test is successful`
+
+  **Result**: Pending — not yet executed
+
+  ### Phase 3: Execution
+
+  STOP: nginx-restart — confirm Steps 1.1 to 2.1 passed and approve restarting nginx on web01.example.com, restoring the pre-change copy if Step 4.1 fails.
+
+  #### Step 3.1: Restart nginx
+
+  A synchronous restart: the command returns when the start job completes, so
+  a non-zero exit code means the restart itself failed.
+
+  **Command**
+  ```bash
+  ssh -o BatchMode=yes web01.example.com 'sudo -n systemctl restart nginx'
   ```
 
-  ## Verification summary
+  **Expected**: Exit code 0. Readiness is not proven here; Step 4.1 verifies it.
 
-  | Check | Expected | Result |
-  |-------|----------|--------|
-  | Config syntax | test successful | PASS |
-  | Restart exit code | 0 | PASS |
-  | Health endpoint | HTTP 200 | PASS |
+  **On Failure**: STOP. Do not retry. Inspect `systemctl status nginx` and the error log, then run the Recovery Procedure.
+
+  **Result**: Pending — not yet executed
+
+  ### Phase 4: Verification
+
+  #### Step 4.1: Confirm nginx is serving
+
+  Each request is bounded with `--max-time` and the loop is bounded by the
+  attempt count, so this step cannot hang and ends with an explicit verdict.
+
+  **Command**
+  ```bash
+  ssh -o BatchMode=yes web01.example.com 'bash -s' <<'EOF'
+  attempts=10; code=none
+  for ((i = 1; i <= attempts; i++)); do
+    code=$(curl -sS -o /dev/null --max-time 3 -w '%{http_code}' http://localhost/healthz) || code=none
+    [ "$code" = 200 ] && { echo "PASS: HTTP 200 on attempt $i"; exit 0; }
+    sleep 2
+  done
+  echo "FAIL: no HTTP 200 in $attempts attempts (last: $code)"; exit 1
+  EOF
+  ```
+
+  **Expected**: Exit code 0 and `PASS: HTTP 200 on attempt N`
+
+  **On Failure**: STOP. Run the Recovery Procedure; a restart that does not serve is a failed change.
+
+  **Result**: Pending — not yet executed
+
+  ### Phase 5: Post-checks
+
+  #### Step 5.1: Check the journal for errors since the restart
+
+  Retrieval, matching and the verdict are separate: a journal that cannot be
+  read is `STOP`, never "no errors found".
+
+  **Command**
+  ```bash
+  ssh -o BatchMode=yes web01.example.com 'bash -s' <<'EOF'
+  log=$(mktemp); trap 'rm -f "$log" "$log.hits"' EXIT
+  if ! sudo -n journalctl -u nginx --since '-10min' --no-pager >"$log"; then
+    echo 'STOP: log retrieval failed - verification unavailable'; exit 2
+  fi
+  grep -iE 'error|fail|crit' "$log" >"$log.hits"; rc=$?
+  echo "retrieved $(wc -l <"$log") line(s), $(wc -l <"$log.hits") match(es)"
+  [ "$rc" -le 1 ] || { echo 'STOP: log scan failed - verification unavailable'; exit 2; }
+  [ -s "$log" ] || { echo 'STOP: no log lines - check the unit name and time range'; exit 2; }
+  if [ "$rc" -eq 0 ]; then tail -5 "$log.hits"; echo 'FAIL: errors matched - investigate'; exit 1; fi
+  echo 'PASS: no errors matched'
+  EOF
+  ```
+
+  **Expected**: Exit code 0 and `PASS: no errors matched`
+
+  **Result**: Pending — not yet executed
+
+  ## Recovery Procedure
+
+  Restores the verified pre-change copy, then proves nginx serves again.
+
+  #### Step R1: Restore the pre-change configuration and restart
+
+  **Command**
+  ```bash
+  ssh -o BatchMode=yes web01.example.com 'sudo -n cp /etc/nginx/nginx.conf.pre-change /etc/nginx/nginx.conf && sudo -n nginx -t && sudo -n systemctl restart nginx'
+  ```
+
+  **Expected**: Exit code 0 and `test is successful`; then Step 4.1 returns `PASS`
+
+  **On Failure**: STOP and escalate; nginx is down on this node.
+
+  **Result**: Pending — not yet executed
+
+  ## Escalation
+
+  Web Platform on-call. A failed Recovery Procedure is a production incident:
+  open one and post in the incident channel.
+
+  ## Notifications
+
+  Post in the change channel before Step 3.1 and after Step 5.1.
+
+  ## Completion Summary
+
+  - Step 1.1: pending
+  - Step 1.2: pending
+  - Step 2.1: pending
+  - Step 3.1: pending
+  - Step 4.1: pending
+  - Step 5.1: pending
+  - Step R1: pending

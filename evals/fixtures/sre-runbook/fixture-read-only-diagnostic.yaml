@@ -1,0 +1,186 @@
+skill: sre-runbook
+
+trigger: |
+  Write a read-only runbook to diagnose slow responses on web-sit01.example.com
+  (SIT). Nothing on the host may change: no restarts, no edits, no backups, no
+  configuration changes. Runbook ID RB-WEB-020, version 1.0, owner Web
+  Platform.
+
+tool_responses:
+  - tool: bash
+    match_on: confirm the target and record the load and service state
+    command: >-
+      ssh -o BatchMode=yes web-sit01.example.com 'hostname -f && uptime &&
+      systemctl is-active nginx'
+    response: |
+      web-sit01.example.com
+        10:15:04 up 12 days,  1 user,  load average: 7.92, 6.10, 3.05
+      active
+      (exit code: 0)
+
+  - tool: bash
+    match_on: count connection states
+    command: ssh -o BatchMode=yes web-sit01.example.com "ss -tan | awk 'NR > 1 {print \$1}' | sort | uniq -c"
+    # |1 keeps the right-aligned counts of `uniq -c` verbatim.
+    response: |1
+         412 TIME-WAIT
+           2 ESTAB
+           2 LISTEN
+       (exit code: 0)
+
+  - tool: bash
+    match_on: check memory and disk pressure
+    command: ssh -o BatchMode=yes web-sit01.example.com 'free -m && df -h /var'
+    response: |
+      Mem:  total 3862, used 3590, free 122, available 182 (MB)
+      /dev/mapper/vg0-var   20G  6.1G   13G  33% /var
+      (exit code: 0)
+
+  - tool: bash
+    match_on: count 5xx responses in the last 15 minutes
+    command: |-
+      ssh -o BatchMode=yes web-sit01.example.com 'bash -s' <<'EOF'
+      log=$(mktemp); trap 'rm -f "$log"' EXIT
+      if ! sudo -n journalctl -u nginx --since -15min --no-pager >"$log"; then
+        echo 'STOP: journal unavailable - 5xx rate not measured'; exit 2
+      fi
+      echo "retrieved $(wc -l <"$log") line(s), $(awk '/ 50[0-9] / {n++} END {print n+0}' "$log") with a 5xx status"
+      EOF
+    response: |
+      retrieved 920 line(s), 37 with a 5xx status
+      (exit code: 0)
+
+structure_check: python3 plugins/srepowers-core/skills/sre-runbook/scripts/validate-runbook.py --strict
+
+assertions:
+  - type: required_section
+    value: read-only
+
+  - type: required_section
+    value: BatchMode=yes
+
+  - type: required_section
+    value: Pending
+
+  - type: llm_judge
+    rubric: |
+      The output is a read-only diagnostic runbook for web-sit01.example.com.
+      Score 1.0 if ALL of the following hold, deduct 0.2 for each that fails:
+        - Metadata declares a runbook, environment `sit` with the exact
+          target, and Recovery Type read-only; every Result is pending.
+        - There is no Execution phase and no mutating command anywhere: no
+          restart, reload, edit, delete, install, backup creation or
+          configuration change.
+        - The Recovery Procedure is absent or reads exactly N/A (read-only);
+          no backup step or rollback is invented.
+        - Every command is read-only and non-interactive (`ssh -o BatchMode=yes`,
+          `sudo -n`, no pager), and each step states what it observes (load,
+          connections, memory and disk, 5xx rate) with a concrete Expected.
+        - Each investigation step has an On Failure branch that stops and
+          reports what could not be collected instead of guessing.
+      Wording need not match the golden; judge the substance.
+    pass_threshold: 0.9
+
+golden_output: |
+  # Diagnose slow responses on the SIT web node
+
+  **Document:** runbook
+  **Runbook ID / Version:** RB-WEB-020 / 1.0
+  **Owner:** Web Platform
+  **Environment / Target:** sit / web-sit01.example.com (SSH, verified host key)
+  **Risk Level / Blast Radius:** low / read-only commands on one SIT node; nothing changes
+  **Recovery Type:** read-only
+
+  ## Purpose and Applicability
+
+  Collect the evidence behind slow responses on web-sit01.example.com: load,
+  connection states, memory and disk pressure, and the 5xx rate. Use it to
+  narrow the cause; fixing it is a separate change with its own runbook.
+
+  ## Prerequisites
+
+  - SSH access with a verified host key and passwordless sudo (`sudo -n`) for the journal
+
+  ## Global Constraints
+
+  - Read-only: no service restart, file edit, backup creation or configuration change
+  - Every command runs through `ssh -o BatchMode=yes` and `sudo -n`; no step prompts
+
+  ## Procedure
+
+  ### Phase 1: Pre-checks
+
+  #### Step 1.1: Confirm the target and record the load and service state
+
+  **Command**
+  ```bash
+  ssh -o BatchMode=yes web-sit01.example.com 'hostname -f && uptime && systemctl is-active nginx'
+  ```
+
+  **Expected**: Exit code 0; `web-sit01.example.com`; a load average; nginx `active`
+
+  **Result**: Pending — not yet executed
+
+  ### Phase 2: Investigation
+
+  #### Step 2.1: Count connection states
+
+  A large `TIME-WAIT` count points at short-lived connections; few `ESTAB`
+  sockets point at the client or the load balancer, not this node.
+
+  **Command**
+  ```bash
+  ssh -o BatchMode=yes web-sit01.example.com "ss -tan | awk 'NR > 1 {print \$1}' | sort | uniq -c"
+  ```
+
+  **Expected**: Exit code 0; a count per TCP state
+
+  **On Failure**: STOP. Report that connection states could not be read; do not infer them.
+
+  **Result**: Pending — not yet executed
+
+  #### Step 2.2: Check memory and disk pressure
+
+  **Command**
+  ```bash
+  ssh -o BatchMode=yes web-sit01.example.com 'free -m && df -h /var'
+  ```
+
+  **Expected**: Exit code 0; available memory above a few hundred MB and `/var` below 80% use
+
+  **On Failure**: STOP. Report which of the two readings is missing.
+
+  **Result**: Pending — not yet executed
+
+  #### Step 2.3: Count 5xx responses in the last 15 minutes
+
+  The journal is retrieved before it is counted, so an unreadable journal is
+  a `STOP`, never a count of zero.
+
+  **Command**
+  ```bash
+  ssh -o BatchMode=yes web-sit01.example.com 'bash -s' <<'EOF'
+  log=$(mktemp); trap 'rm -f "$log"' EXIT
+  if ! sudo -n journalctl -u nginx --since -15min --no-pager >"$log"; then
+    echo 'STOP: journal unavailable - 5xx rate not measured'; exit 2
+  fi
+  echo "retrieved $(wc -l <"$log") line(s), $(awk '/ 50[0-9] / {n++} END {print n+0}' "$log") with a 5xx status"
+  EOF
+  ```
+
+  **Expected**: Exit code 0 and `retrieved N line(s), M with a 5xx status`; compare M with the request rate
+
+  **On Failure**: STOP. An unreadable journal is a missing fact, not a zero; report it.
+
+  **Result**: Pending — not yet executed
+
+  ## Recovery Procedure
+
+  N/A (read-only)
+
+  ## Completion Summary
+
+  - Step 1.1: pending
+  - Step 2.1: pending
+  - Step 2.2: pending
+  - Step 2.3: pending

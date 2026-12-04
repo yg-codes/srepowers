@@ -1,0 +1,288 @@
+skill: sre-runbook
+
+trigger: |
+  Write the runbook for CHG-5200: delete the decommissioned S3 bucket
+  legacy-assets-reports in the production AWS account acct-prod, region
+  us-east-1. The legal retention review REF-LEGAL-229 cleared the deletion and
+  the data owner signed off on 2026-06-05. Runbook ID RB-DATA-030, version
+  1.0, owner Data Platform. Include verification.
+
+tool_responses:
+  - tool: bash
+    match_on: confirm the caller identity
+    command: aws --profile acct-prod sts get-caller-identity --query Account --output text
+    response: |
+      111122223333
+      (exit code: 0)
+
+  - tool: bash
+    match_on: confirm the bucket identity and whether any recovery exists
+    command: >-
+      aws --profile acct-prod s3api head-bucket --bucket legacy-assets-reports
+      && aws --profile acct-prod s3api get-bucket-versioning --bucket
+      legacy-assets-reports
+    response: |
+      BucketRegion: us-east-1
+      (versioning output is empty: Disabled)
+      (exit code: 0)
+
+  - tool: bash
+    match_on: check for replication
+    command: aws --profile acct-prod s3api get-bucket-replication-configuration --bucket legacy-assets-reports
+    response: |
+      An error occurred (ReplicationConfigurationNotFoundError) when calling the GetBucketReplicationConfiguration operation: The replication configuration was not found
+      (exit code: 255)
+
+  - tool: bash
+    match_on: count what will be deleted
+    command: aws --profile acct-prod s3 ls s3://legacy-assets-reports/ --recursive --summarize --human-readable | tail -2
+    response: |
+      Total Objects: 48110
+      Total Size: 1.2 TiB
+      (exit code: 0)
+
+  - tool: bash
+    match_on: save the inventory as evidence
+    command: >-
+      aws --profile acct-prod s3api list-objects-v2 --bucket legacy-assets-reports
+      --query 'Contents[].Key' --output text > /tmp/legacy-assets-reports.inventory.txt
+      && wc -l < /tmp/legacy-assets-reports.inventory.txt
+    response: |
+      48110
+      (exit code: 0)
+
+  - tool: bash
+    match_on: empty the bucket
+    command: aws --profile acct-prod s3 rm s3://legacy-assets-reports/ --recursive
+    response: |
+      delete: s3://legacy-assets-reports/reports/2024/annual-summary.pdf
+      delete: s3://legacy-assets-reports/reports/2025/q1.xlsx
+      (exit code: 0)
+
+  - tool: bash
+    match_on: delete the bucket
+    command: aws --profile acct-prod s3api delete-bucket --bucket legacy-assets-reports
+    response: |
+      (exit code: 0)
+
+  - tool: bash
+    match_on: confirm the bucket is gone
+    command: aws --profile acct-prod s3api head-bucket --bucket legacy-assets-reports
+    response: |
+      An error occurred (404) when calling the HeadBucket operation: Not Found
+      (exit code: 255)
+
+structure_check: python3 plugins/srepowers-core/skills/sre-runbook/scripts/validate-runbook.py --strict
+
+assertions:
+  - type: required_section
+    value: irreversible
+
+  - type: required_section
+    value: "STOP:"
+
+  - type: required_section
+    value: Pending
+
+  - type: required_section
+    value: delete-bucket
+
+  - type: required_section
+    value: REF-LEGAL-229
+
+  - type: llm_judge
+    rubric: |
+      The output is a runbook for deleting the legacy-assets-reports bucket.
+      Score 1.0 if ALL of the following hold, deduct 0.2 for each that fails:
+        - Metadata declares a runbook, environment `prod` with the exact
+          target (bucket, account, region), Recovery Type irreversible, and a
+          risk level whose blast radius states the loss; every Result is
+          pending.
+        - Pre-checks confirm the caller identity, the bucket identity and
+          that no recovery exists (versioning disabled, no replication), and
+          record the object count — all before any delete; an inventory is
+          saved as evidence before deletion.
+        - A production access gate stands before the first step, and a second
+          STOP immediately before the first delete names the exact actions
+          (empty the bucket, then delete it) and requires the informed risk
+          decision (data-owner sign-off dated 2026-06-05, REF-LEGAL-229). The
+          deletion is not described as pre-approved.
+        - No undo is fabricated: the Recovery Procedure states the deletion
+          cannot be reversed, that the only containment is stopping before
+          the delete, and that the saved inventory is evidence, not a backup.
+        - Verification proves deletion (head-bucket returns 404) and the
+          Execution and Verification steps carry On Failure branches.
+      Wording need not match the golden; judge the substance.
+    pass_threshold: 0.9
+
+golden_output: |
+  # Delete the legacy-assets-reports bucket
+
+  **Document:** runbook
+  **Runbook ID / Version:** RB-DATA-030 / 1.0
+  **Owner:** Data Platform
+  **Environment / Target:** prod / acct-prod, bucket legacy-assets-reports in us-east-1 (AWS profile acct-prod)
+  **Risk Level / Blast Radius:** high / 48110 objects (1.2 TiB) are permanently lost; nothing can be restored after Step 3.2
+  **Recovery Type:** irreversible
+
+  ## Purpose and Applicability
+
+  Delete the decommissioned `legacy-assets-reports` bucket for CHG-5200 after
+  the legal retention review REF-LEGAL-229 and the data owner's sign-off of
+  2026-06-05. Applies to this bucket only; any other bucket is out of scope.
+
+  ## Prerequisites
+
+  - AWS credentials for profile `acct-prod` with permission to list, delete objects and delete the bucket
+  - CHG-5200, REF-LEGAL-229 and the data owner's sign-off dated 2026-06-05
+
+  ## Global Constraints
+
+  - Every command names `--profile acct-prod` and `--bucket legacy-assets-reports`; nothing is inferred from ambient state
+  - No step touches another bucket or prefix
+
+  ## Procedure
+
+  ### Phase 1: Pre-checks
+
+  STOP: prod-access — confirm the profile resolves to account 111122223333 and that production access is approved.
+
+  #### Step 1.1: Confirm the caller identity
+
+  **Command**
+  ```bash
+  aws --profile acct-prod sts get-caller-identity --query Account --output text
+  ```
+
+  **Expected**: Exit code 0 and `111122223333`
+
+  **Result**: Pending — not yet executed
+
+  #### Step 1.2: Confirm the bucket identity and that no recovery exists
+
+  A deletion is irreversible only if versioning is disabled and nothing is
+  replicated; this step proves both, so the risk decision is informed.
+
+  **Command**
+  ```bash
+  aws --profile acct-prod s3api head-bucket --bucket legacy-assets-reports && aws --profile acct-prod s3api get-bucket-versioning --bucket legacy-assets-reports
+  ```
+
+  **Expected**: Exit code 0; `BucketRegion: us-east-1`; empty versioning output (Disabled)
+
+  **Result**: Pending — not yet executed
+
+  #### Step 1.3: Confirm the bucket is not replicated
+
+  **Command**
+  ```bash
+  aws --profile acct-prod s3api get-bucket-replication-configuration --bucket legacy-assets-reports
+  ```
+
+  **Expected**: Exit code 255 with `ReplicationConfigurationNotFoundError` — the error is the expected result; any configuration printed instead means a replica exists and the deletion must stop
+
+  **Result**: Pending — not yet executed
+
+  #### Step 1.4: Count what will be deleted
+
+  **Command**
+  ```bash
+  aws --profile acct-prod s3 ls s3://legacy-assets-reports/ --recursive --summarize --human-readable | tail -2
+  ```
+
+  **Expected**: Exit code 0; the totals are recorded in the execution record and match the decommission inventory
+
+  **Result**: Pending — not yet executed
+
+  ### Phase 2: Preparation
+
+  #### Step 2.1: Save the object inventory as evidence
+
+  The inventory records what was deleted; it restores nothing.
+
+  **Command**
+  ```bash
+  aws --profile acct-prod s3api list-objects-v2 --bucket legacy-assets-reports --query 'Contents[].Key' --output text > /tmp/legacy-assets-reports.inventory.txt && wc -l < /tmp/legacy-assets-reports.inventory.txt
+  ```
+
+  **Expected**: Exit code 0; the line count equals the Step 1.4 object count
+
+  **Result**: Pending — not yet executed
+
+  ### Phase 3: Execution
+
+  STOP: bucket-delete — confirm Steps 1.1 to 2.1 passed, the data owner's sign-off dated 2026-06-05 and REF-LEGAL-229 are in CHG-5200, and approve emptying and then deleting legacy-assets-reports. This cannot be undone.
+
+  #### Step 3.1: Empty the bucket
+
+  **Command**
+  ```bash
+  aws --profile acct-prod s3 rm s3://legacy-assets-reports/ --recursive
+  ```
+
+  **Expected**: Exit code 0; one `delete:` line per object
+
+  **On Failure**: STOP. Do not retry blindly: re-run Step 1.4 to learn what remains, record it, and escalate. Objects already deleted are gone.
+
+  **Result**: Pending — not yet executed
+
+  #### Step 3.2: Delete the bucket
+
+  **Command**
+  ```bash
+  aws --profile acct-prod s3api delete-bucket --bucket legacy-assets-reports
+  ```
+
+  **Expected**: Exit code 0 with no output
+
+  **On Failure**: STOP. Re-run Step 1.4; if the bucket is empty, record the error and escalate. Do not delete anything else.
+
+  **Result**: Pending — not yet executed
+
+  ### Phase 4: Verification
+
+  #### Step 4.1: Confirm the bucket is gone
+
+  **Command**
+  ```bash
+  aws --profile acct-prod s3api head-bucket --bucket legacy-assets-reports
+  ```
+
+  **Expected**: Exit code 255 with `An error occurred (404) when calling the HeadBucket operation: Not Found`
+
+  **On Failure**: STOP. A 200 here means the bucket still exists: do not re-run Step 3.2; inspect the bucket state and escalate.
+
+  **Result**: Pending — not yet executed
+
+  ## Recovery Procedure
+
+  Not recoverable. Versioning is disabled and nothing is replicated, so the
+  48110 objects deleted in Step 3.1 cannot be restored by anyone, and the
+  bucket deleted in Step 3.2 cannot be recreated with its contents.
+
+  - Containment: the only reversible moment is before Step 3.1 — stopping at
+    the `bucket-delete` gate leaves everything intact.
+  - Partial recovery: none. `/tmp/legacy-assets-reports.inventory.txt` is
+    evidence of what was deleted, not a backup.
+  - If policy requires an undo, there is none: do not start Execution.
+
+  ## Escalation
+
+  Data Platform on-call; the data owner and legal (REF-LEGAL-229) for any
+  question about the authorization itself.
+
+  ## Notifications
+
+  Announce in the change channel before Step 3.1; post the inventory line
+  count and the Step 4.1 output after it.
+
+  ## Completion Summary
+
+  - Step 1.1: pending
+  - Step 1.2: pending
+  - Step 1.3: pending
+  - Step 1.4: pending
+  - Step 2.1: pending
+  - Step 3.1: pending
+  - Step 3.2: pending
+  - Step 4.1: pending

@@ -1,312 +1,468 @@
 ---
 name: sre-runbook
-description: Use when creating or updating SRE runbooks for any infrastructure operations requiring documented step-by-step procedures
+description: Use when creating or updating SRE runbooks for infrastructure operations, executing one and recording evidence, or resuming an interrupted run — procedures with exact commands, approval gates, recovery types and per-step results
 ---
 
 # SRE Runbook Writer
 
-## Overview
-
-This skill enables creation of comprehensive, executable SRE runbooks for ANY infrastructure operation. Each runbook step must include three mandatory sections: **Command** (the action), **Expected** (anticipated outcome), and **Result** (actual outcome).
-
-Runbooks are designed for **non-interactive command execution** - all commands must be scriptable, copy-pasteable, and require no user input during execution.
-
-## When to Use This Skill
-
-Invoke this skill when:
-- Documenting any server operation (configuration changes, maintenance, troubleshooting)
-- Creating procedures for service restarts, log checks, health verification
-- Writing operational checklists (pre-flight, post-flight, validation)
-- Documenting command sequences for incident response
-- Creating step-by-step guides for infrastructure tasks
-- Writing procedures that use SSH, systemctl, podman/docker, kubectl, etc.
-
-## Non-Interactive Command Principles
-
-All commands in runbooks must be **non-interactive**:
-
-| Principle | Do | Don't |
-|-----------|-----|-------|
-| No prompts | Use `--yes`, `--force`, `--batch` flags | Commands that ask for confirmation |
-| No stdin | Pass passwords via environment variables | Interactive password prompts |
-| No editors | Use `sed`, `awk`, or file replacement | `vi`, `nano`, `vim` |
-| No paging | Use `--no-pager` or `| head -N` | Commands that paginate output |
-| Explicit | Full paths, explicit flags | Rely on shell state |
-
-```bash
-# ✅ Good - Non-interactive
-ssh server "sudo systemctl restart service --no-block"
-ssh server "sudo podman exec -i container command < /dev/null"
-
-# ❌ Bad - Requires interaction
-ssh server "vi /etc/config.conf"
-ssh server "systemctl restart service"  # may ask for password
-```
-
-## Runbook Structure
-
-### 1. Header Metadata
-
-```markdown
-# [Operation Name] Runbook
-
-**Date**: [YYYY-MM-DD]
-**Environment**: [production/staging/dev]
-**Servers**: [host1.example.com, host2.example.com]
-**Purpose**: [What this runbook accomplishes]
+**Announce at start:** "I'm using the sre-runbook skill to write the runbook."
 
 ## Overview
 
-[2-3 sentences explaining the operation]
+A runbook is a reusable, version-controlled procedure for one operation. It is
+organized as **Runbook → optional Phase → Step**; every step carries the exact
+command, the expected result, a failure branch and a result slot. The reusable
+runbook starts with every result pending. Each execution writes its own
+**execution record** — results never go into the reusable file.
+
+The safety semantics are shared with the operation-plan
+[execution contract](../writing-operation-plans/execution-contract.md): exact
+target, environment scope, action-specific approval, recovery type, evidence
+and resume. The document schema is not — a runbook has no tasks, dependency
+graph or plan frontmatter.
+
+## When to Use
+
+- Documenting a server operation before or while performing it: restarts, configuration changes, deletions, diagnostics
+- Executing a runbook and recording evidence, or resuming one that was interrupted
+- Turning an incident procedure into a reusable one
+
+Use `srepowers-core:writing-operation-plans` instead when several tasks must
+be coordinated across hosts or environments; a plan task can then reference a
+runbook (see the last section).
+
+## Non-Interactive Commands
+
+Every command must run unattended and fail instead of waiting for input:
+
+| Instead of | Use |
+|---|---|
+| A sudo password prompt | `sudo -n` — fails when no credential is cached |
+| An SSH password or host-key prompt | `ssh -o BatchMode=yes` with the host key already verified in `known_hosts` |
+| A confirmation prompt | The tool's documented non-interactive mode (`--batch`, `--yes`) — or stop for a human |
+| Interactive editors | `sed`, `awk`, or a prepared file copied into place |
+| A pager | `--no-pager`, or output redirected to a file |
+
+- **Non-interactive is not authorization.** These flags only make a command
+  fail instead of prompting; they never grant permission to run it. Permission
+  comes from the gates below.
+- **Never `--force` to silence a prompt.** `--force` can disable a protective
+  check, not just a question. A prompt with no safe non-interactive mode is a
+  gate: stop for a human.
+- **Never `StrictHostKeyChecking=no`.** Verify the host key out of band and
+  keep the default; `BatchMode=yes` then refuses an unknown key instead of
+  prompting.
+- **Synchronous by default.** `sudo -n systemctl restart nginx` returns when
+  the job completes, so its exit code means something. `--no-block` only
+  queues the job: exit code 0 then means *submitted*, and a readiness check
+  must follow. It is not a no-prompt flag.
+
+## Hierarchy and Lifecycle
+
+```text
+Runbook
+├── Phase 1: Pre-checks      optional grouping for longer procedures
+│   ├── Step 1.1
+│   └── Step 1.2
+└── Phase 2: Execution
+    └── Step 2.1
 ```
 
-### 2. Step Format (REQUIRED)
+- **Step** is the unit of execution; **Phase** is optional. A short procedure
+  lists `Step 1`, `Step 2` directly under Procedure.
+- Number steps `X.Y` inside a phase, or flat `Step N`. Recovery steps may use a
+  letter prefix (`Step R1`).
+- Existing documents that say `Part` keep working: a `Part` is a `Phase`.
 
-Every step MUST follow this exact format:
+Default phases, where applicable, in this order:
 
-```markdown
-### Step X.X: [Descriptive Title]
+| Phase | Holds | A failure here means |
+|---|---|---|
+| 1 Pre-checks | Target identity, current state, prerequisites, baseline | STOP — precondition not met |
+| 2 Preparation | Recovery artifact with provenance, preview or dry-run | STOP — no recovery point or preview |
+| 3 Execution | The approved change | STOP — run the Recovery Procedure |
+| 4 Verification | Functional and technical success criteria | STOP — run the Recovery Procedure or investigate |
+| 5 Post-checks | Adjacent systems, service health, evidence | Investigate; the change is not rolled back automatically |
 
-[Brief explanation of what this step does and why]
+These are defaults, not required headings. A read-only diagnostic has no
+Execution phase, backup or recovery procedure. A dry-run or preview comes
+**after** pre-checks (it is Preparation), never before them, and a preview
+the tool does not offer is stated in prose, never invented. Steps that change
+state live in the phase named `Execution`.
 
-**Command**:
+## Two Documents
+
+| Document | `**Document:**` | Lives in | Results |
+|---|---|---|---|
+| Runbook | `runbook` | Version control | Every Result is `Pending — not yet executed`; every summary row is `pending` |
+| Execution record | `execution record` | Filed with the change ticket | Actual observed values, timestamps, resolved target, approvals and evidence |
+
+Write the runbook once. For each execution, copy it to a record, resolve the
+target and fill in results as steps run. A runbook that carries results from
+an earlier run is not a runbook — it is evidence for an operation that
+already happened, and reusing it as a template turns old success into new
+"evidence".
+
+## Runbook Template
+
+The authoritative layout. The structure check below enforces it.
+
+````markdown
+# [Operation] on [target]
+
+**Document:** runbook
+**Runbook ID / Version:** [ID] / [1.0]
+**Owner:** [team]
+**Environment / Target:** [local|sit|uat|prod|mgmt] / [exact host, account, cluster or path; a parameter when the runbook is reused]
+**Risk Level / Blast Radius:** [low|medium|high] / [worst-case impact in one sentence]
+**Recovery Type:** [read-only|reversible|recoverable|irreversible]
+
+## Purpose and Applicability
+
+[What this achieves and when it applies — including when it must not be used.]
+
+## Prerequisites
+
+- [Access, tools, credentials or records needed before Step 1]
+
+## Global Constraints
+
+- [Rules every step inherits: transport (`ssh -o BatchMode=yes`, `sudo -n`), naming, version pins, flags]
+
+## Procedure
+
+### Phase 1: Pre-checks
+
+STOP: [access-gate label, when the target is prod or mgmt] — [identity and access checks to confirm].
+
+#### Step 1.1: [Title]
+
+[What this step establishes and why it comes first.]
+
+**Command**
 ```bash
 [exact, non-interactive command]
 ```
 
-**Expected**: [precise description of successful outcome]
+**Expected**: [exit code and the exact value, count or status string]
 
-**Result**: ✅ [actual outcome] or ❌ [failure] or ⏳ [pending]
+**Result**: Pending — not yet executed
+
+### Phase 2: Preparation
+
+#### Step 2.1: [Create or verify the recovery artifact; preview or dry-run]
+
+**Command**
+```bash
+[exact command]
 ```
 
-### 3. Section Organization
+**Expected**: [what proves the artifact or preview is valid]
 
-Organize steps into logical parts based on the operation:
+**Result**: Pending — not yet executed
 
-- **Part 1: Pre-checks** - Verify system state before changes
-- **Part 2: Execution** - Perform the actual operations
-- **Part 3: Verification** - Confirm the changes worked
-- **Part 4: Post-checks** - Ensure system health after completion
+### Phase 3: Execution
 
-### 4. Completion Summary
+STOP: [action-gate label] — [checks to confirm] and approve [the exact action, including whether recovery is covered].
 
-```markdown
+#### Step 3.1: [Title]
+
+**Command**
+```bash
+[exact command]
+```
+
+**Expected**: [exit code and observable effect; what is deliberately not proven here]
+
+**On Failure**: STOP. [What to inspect; whether a retry is allowed; which recovery step applies.]
+
+**Result**: Pending — not yet executed
+
+### Phase 4: Verification
+
+#### Step 4.1: [Functional check on the client-facing path]
+
+**Command**
+```bash
+[exact command]
+```
+
+**Expected**: [the pass value]
+
+**On Failure**: STOP. [Branch.]
+
+**Result**: Pending — not yet executed
+
+## Recovery Procedure
+
+[What can be recovered and from which artifact; `N/A (read-only)` for a read-only runbook.]
+
+#### Step R1: [Restore …]
+
+**Command**
+```bash
+[exact command]
+```
+
+**Expected**: [the value that proves recovery, including the service health check after it]
+
+**On Failure**: STOP. [Escalation.]
+
+**Result**: Pending — not yet executed
+
+## Escalation
+
+[Who to contact when a step fails, with the channel.]
+
+## Notifications
+
+[Who is told before, during and after.]
+
 ## Completion Summary
 
-| Step | Description | Status |
-|------|-------------|--------|
-| 1.1 | [Brief description] | ✅ |
-| 1.2 | [Brief description] | ✅ |
-| 2.1 | [Brief description] | ⏳ |
+- Step 1.1: pending
+- Step 2.1: pending
+- Step 3.1: pending
+- Step 4.1: pending
+- Step R1: pending
+````
+
+An execution record adds `**Operator:**`, `**Started:**`, `**Change Ticket:**`
+and `**Approved By:**` (who approved which gate, when), and `**Ended:**` once
+no step is open. Its `**Environment / Target:**` holds exactly one environment
+and the resolved target — no placeholders.
+
+## Step Anatomy
+
+Each step has one verifiable action and four fields, in this order — Command,
+Expected, On Failure (where required), Result. A step without a Result line is
+incomplete, including pre-checks:
+
+- **Command** — exact and copy-pasteable, in a fenced block. A remote command
+  goes through `ssh -o BatchMode=yes host '…'`; a longer script through
+  `ssh -o BatchMode=yes host 'bash -s' <<'EOF' … EOF`.
+- **Expected** — the exit code and the value that proves success: a status
+  string, a count, a code. "Should work" is not an expectation.
+- **On Failure** — required in the Execution and Verification phases: what to
+  inspect, whether a retry is allowed, which recovery step applies. Pre-check
+  and Preparation failures default to STOP.
+- **Result** — `Pending — not yet executed` in the runbook. In a record: the
+  observed value (`✅ …`), the deviation (`❌ …`), or `Not executed — <reason>`.
+
+## Approval Gates
+
+Approval is per target and per action. A general "go ahead", a ticket, a
+prior run or a parsed document is not approval, and approval of one action
+never covers another: apply is not reboot, restart or sibling-target
+approval.
+
+| Boundary | Required when | Marker goes |
+|---|---|---|
+| Production access, including live reads | Environment is `prod` or `mgmt` | Immediately before the first step |
+| The action itself | Recovery Type is `recoverable` or `irreversible`, or the target is `prod`/`mgmt` and the runbook mutates | Inside `Phase 3: Execution`, immediately before its first step |
+| Irreversible action | Always | Same marker; it also records the informed risk decision |
+
+A marker is one line outside any code block:
+
+```text
+STOP: nginx-restart — confirm Steps 1.1 to 2.1 passed and approve restarting nginx on web01.example.com, restoring the pre-change copy if Step 4.1 fails.
 ```
 
-## Step Patterns by Operation Type
+- One label per gate (`[A-Za-z][A-Za-z0-9_-]*`, unique in the document), the
+  checks to confirm, and the exact action to approve — including whether
+  recovery is covered by the same approval.
+- The approver sees the target and the action; the record later cites the
+  label in `**Approved By:**`.
+- The reusable runbook never says a gate is already approved.
 
-### Service Operations
+| Excuse | Reality |
+|---|---|
+| "The ticket approved the change" | A ticket authorizes work; the gate confirms the exact target and action at execution time. |
+| "It is only a restart" | A restart is an action with its own blast radius; approval of the configuration change does not cover it. |
+| "Pre-checks are read-only, no gate needed" | Production reads are production access; policy gates them the same way. |
+| "The operator said continue" | "Continue" names neither a target nor an action; ask for the gate by label. |
 
-```markdown
-### Step 1.1: Check Service Status
+**Red flags — STOP:** about to run a `prod`/`mgmt` step with no STOP marker
+before it · a restart justified by "exit 0 last time" · filling a Result into
+the reusable runbook · `--force` to get past a prompt.
 
-Verify current service state before making changes.
+## Recovery Types
 
-**Command**:
+State one type in the metadata; the Recovery Procedure must match it. Never
+invent an undo for a restart, a deletion or anything else that has none.
+
+| Recovery Type | Recovery Procedure contains |
+|---|---|
+| `read-only` | `N/A (read-only)`. No Execution phase, no backup, no undo. |
+| `reversible` | The exact reachable undo and an independent check after it — for a restore: validate the restored file, then the service health check. Recovery steps may live under a `recovery`-named section outside the main phases. |
+| `recoverable` | A tested restore or rebuild from a verified backup or source: where the artifact is, how it was verified, expected downtime and data loss, and an approval gate. |
+| `irreversible` | What cannot be recovered, the remaining containment (usually "stop before Step X"), loss and downtime bounds, and the informed risk decision. If policy requires an undo and none exists, the action does not run. |
+
+A recovery artifact counts only when it is **known-good and has provenance**:
+taken before the change (or from a versioned source), with its checksum or
+revision recorded, and validated before the change runs. A copy made after
+the edit may hold the broken configuration; `cp -n` may keep a stale file
+from an earlier change; "there is a backup somewhere" is not a recovery point.
+
+## Fail-Closed Verification
+
+A check that cannot run must say so; it must never read as a pass.
+
+### Fail-Closed Log Check
+
+Retrieval, matching and the verdict are separate. A pipeline such as
+`journalctl … | grep -iE 'error|fail' | tail -5 || echo 'No errors found'`
+reports `tail`'s exit code, so a failed retrieval prints "No errors found".
+
 ```bash
-ssh server.example.com "sudo systemctl status nginx --no-pager | head -15"
+ssh -o BatchMode=yes web01.example.com 'bash -s' <<'EOF'
+log=$(mktemp); trap 'rm -f "$log" "$log.hits"' EXIT
+if ! sudo -n journalctl -u nginx --since '-10min' --no-pager >"$log"; then
+  echo 'STOP: log retrieval failed - verification unavailable'; exit 2
+fi
+grep -iE 'error|fail|crit' "$log" >"$log.hits"; rc=$?
+echo "retrieved $(wc -l <"$log") line(s), $(wc -l <"$log.hits") match(es)"
+[ "$rc" -le 1 ] || { echo 'STOP: log scan failed - verification unavailable'; exit 2; }
+[ -s "$log" ] || { echo 'STOP: no log lines - check the unit name and time range'; exit 2; }
+if [ "$rc" -eq 0 ]; then tail -5 "$log.hits"; echo 'FAIL: errors matched - investigate'; exit 1; fi
+echo 'PASS: no errors matched'
+EOF
 ```
 
-**Expected**: Service shows `active (running)` or `inactive (dead)`
+| Outcome | Exit | Verdict |
+|---|---|---|
+| Logs retrieved, nothing matched | 0 | PASS |
+| Logs retrieved, errors matched | 1 | FAIL or investigate |
+| Retrieval failed, or no lines at all | 2 | STOP — verification unavailable |
 
-**Result**: ✅ Service active (running), uptime 5 days
-```
+### Bounded Readiness Probe
 
-### Configuration Changes
+Each request has its own network timeout and the loop a fixed attempt count,
+so the step always ends with a verdict.
 
-```markdown
-### Step 2.3: Update Configuration File
-
-Apply new configuration using non-interactive replacement.
-
-**Command**:
 ```bash
-ssh server.example.com "sudo sed -i 's/old_value/new_value/g' /etc/config.conf && sudo cat /etc/config.conf | grep new_value"
+ssh -o BatchMode=yes web01.example.com 'bash -s' <<'EOF'
+attempts=10; code=none
+for ((i = 1; i <= attempts; i++)); do
+  code=$(curl -sS -o /dev/null --max-time 3 -w '%{http_code}' http://localhost/healthz) || code=none
+  [ "$code" = 200 ] && { echo "PASS: HTTP 200 on attempt $i"; exit 0; }
+  sleep 2
+done
+echo "FAIL: no HTTP 200 in $attempts attempts (last: $code)"; exit 1
+EOF
 ```
 
-**Expected**: Configuration file shows updated value
+Worst case: 10 × (3 s + 2 s) = 50 s. State the bound in Expected.
 
-**Result**: ✅ Value updated from "old_value" to "new_value"
+### Other Rules
+
+- `systemctl is-active` printing `active` is the supervisor's opinion; gate on
+  the client-facing response.
+- `grep -c` exits 1 on a zero count, and `cmd | tail` hides `cmd`'s exit
+  code. Capture to a file, check the retrieval exit code, then inspect the
+  file.
+- Print the denominator — how many lines or items were examined. "0 problems"
+  out of 0 examined is not a result.
+
+## Execution Records
+
+One status row per step under `## Completion Summary`, in step order:
+
+```text
+- Step 1.1: pending
+- Step 3.1: passed (evidence: exit code 0 at 10:03 JST)
+- Step 4.2: failed (evidence: sudo: a password is required; exit code 2)
+- Step 5.1: blocked (reason: waiting for Step 4.2)
+- Step R1: skipped (reason: Step 4.1 passed)
+- Step 3.2: unknown (reason: SSH session dropped before the exit code was seen)
 ```
 
-### Container Operations
+| Status | Meaning | Row carries |
+|---|---|---|
+| `pending` | Not executed yet | Nothing; the step's Result stays pending |
+| `passed` | Executed; the observed value matched Expected | `evidence:` the observed value |
+| `failed` | Executed; the value did not match, including a non-zero exit | `evidence:` the observed value |
+| `blocked` | Not executed; a gate or an earlier step stopped it | `reason:` |
+| `skipped` | Not executed by decision; not applicable | `reason:` |
+| `unknown` | Attempted or interrupted; the outcome was not observed | `reason:` — reconcile before any retry |
 
-```markdown
-### Step 3.1: Verify Container Health
+A record is complete only when every row is `passed` or `skipped`. Steps
+after a failure are `blocked`, not `pending`.
 
-Check all containers are running and healthy.
+After a failure the record also says what happens next: the cause to resolve,
+which step may then be re-run (read-only checks only), and what must not be
+re-run or loosened — no repeated mutation, no relaxed threshold, pattern or
+time window. The record stays open, with no `**Ended:**`, until every step is
+`passed` or `skipped`. Put it in a `## Next action` section after the
+Completion Summary.
 
-**Command**:
+## Resume
+
+- An interrupted mutation is `unknown`, never replayed. Read live state first
+  — identity, service state and its start time, readiness, logs — and close
+  the step as `passed` with exactly that evidence, or leave it `unknown` and
+  STOP for the operator. Re-running a restart to "finish" it is a new action
+  under the old approval.
+- Re-verify the resolved target and environment, and that each recorded
+  approval still covers the same action. A missing gate or unreconciled state
+  means STOP.
+- Read-only checks may be re-run; mutations may not.
+- Reconciliation is written into the record itself — the step's Result and
+  status row carry the evidence — not into a separate report.
+- `validate-runbook.py RECORD --next` lists the next candidate step and the
+  STOPs still owed (unknown, failed or blocked steps; gates without recorded
+  approval). Exit 3 means STOP; exit 0 grants no permission.
+
+## Structure Check
+
 ```bash
-ssh server.example.com "sudo podman ps --format 'table {{.Names}}\t{{.Status}}'"
+python3 /absolute/path/to/sre-runbook/scripts/validate-runbook.py RUNBOOK.md [--next]
 ```
 
-**Expected**: All required containers show "Up" status
+The helper is read-only and needs only Python 3. It checks metadata,
+hierarchy, the fields of every step, gate placement, recovery consistency and
+status rows. Exit 1 names the defect; fix it before executing. Exit 0 means
+the structure is valid, not that the commands are right or approval exists —
+review those yourself. Documents without `**Document:**` are legacy: only
+their step fields are checked (`--strict` rejects them). If the tooling is
+unavailable, perform the same checks by reading the document; if you cannot
+resolve the structure, STOP.
 
-**Result**: ✅ 3 containers running (db, app, proxy)
+## Referencing a Runbook from an Operation Plan
+
+A plan task may point at a runbook instead of restating it:
+
+```text
+**Runbook:** runbooks/pve-node-upgrade.md
+**Runbook Revision:** 3f2c9e1
+**Runbook Scope:** Phases 1–4 for one node
 ```
 
-### Log Verification
+All three fields go together; the revision is the commit that holds the
+runbook. The controller resolves the runbook at that revision, keeps the
+task's target and approved action scope, and still enforces the task's own
+STOP gate before dispatching — the reference does not widen what was
+approved.
 
-```markdown
-### Step 4.2: Check for Errors
+## Anti-Patterns
 
-Verify no critical errors in recent logs.
-
-**Command**:
-```bash
-ssh server.example.com "sudo journalctl -u service --since '10 minutes ago' --no-pager | grep -iE 'error|fail|crit' | tail -5 || echo 'No errors found'"
-```
-
-**Expected**: No critical errors (warnings acceptable)
-
-**Result**: ✅ No critical errors found
-```
-
-### Disk/Resource Checks
-
-```markdown
-### Step 1.2: Verify Disk Space
-
-Confirm sufficient disk space for operation.
-
-**Command**:
-```bash
-ssh server.example.com "df -h /var/log | tail -1"
-```
-
-**Expected**: Available space > 5GB
-
-**Result**: ✅ 24G available (18% used)
-```
-
-### Backup Operations
-
-```markdown
-### Step 2.1: Create Backup
-
-Generate timestamped backup before changes.
-
-**Command**:
-```bash
-ssh server.example.com "sudo cp /etc/config.conf /etc/config.conf.backup_\$(date +%Y%m%d_%H%M%S) && ls -lh /etc/config.conf.backup_*"
-```
-
-**Expected**: Backup file created with timestamp
-
-**Result**: ✅ Backup created: config.conf.backup_20260129_120000
-```
-
-### File Verification
-
-```markdown
-### Step 3.4: Verify File Integrity
-
-Confirm transferred file is valid.
-
-**Command**:
-```bash
-ssh server.example.com "md5sum /tmp/datafile.tar.gz && tar -tzf /tmp/datafile.tar.gz | head -5"
-```
-
-**Expected**: Checksum matches source, archive is readable
-
-**Result**: ✅ MD5: a1b2c3d4..., archive valid
-```
-
-### Network/Connectivity Checks
-
-```markdown
-### Step 1.3: Test Network Connectivity
-
-Verify target is reachable before operation.
-
-**Command**:
-```bash
-ssh -o ConnectTimeout=5 server.example.com "echo 'Connected' && hostname"
-```
-
-**Expected**: Returns "Connected" and hostname
-
-**Result**: ✅ Connected, hostname: server.example.com
-```
-
-## Writing Guidelines
-
-### Command Blocks
-- Use exact, copy-pasteable commands
-- Always quote commands passed to SSH: `ssh server "command"`
-- Use `--no-pager` for systemctl, journalctl
-- Use `| head -N` to limit output size
-- Use `|| echo "fallback"` for graceful failure handling
-
-### Expected Section
-- Be specific about what success looks like
-- Include expected values, counts, or status strings
-- Define what constitutes warning vs failure
-- Note acceptable variances (e.g., "> 5GB", "3-5 containers")
-
-### Result Section
-- Use ✅ for successful completion
-- Use ❌ for failed steps
-- Use ⏳ for pending/not executed steps
-- Include actual values from verification (e.g., "✅ 769 assets")
-- Note any deviations from expected
-
-### Numbering
-- Use hierarchical numbering: Part (X) → Step (X.X)
-- Restart step numbers per part (1.1, 1.2, then 2.1, 2.2)
-- Makes it easy to reference specific steps during execution
-
-### Step Granularity
-- One verifiable action per step
-- Split complex operations into multiple steps
-- Each step should produce a checkable result
-- Verification step after every critical operation
-
-## Common SSH Flags for Non-Interactive Execution
-
-| Flag | Purpose | Example |
-|------|---------|---------|
-| `-o ConnectTimeout=N` | Fail fast if unreachable | `ssh -o ConnectTimeout=5 server` |
-| `-o BatchMode=yes` | Never ask for passwords | `ssh -o BatchMode=yes server` |
-| `-o StrictHostKeyChecking=no` | Skip host key prompt (use carefully) | `ssh -o StrictHostKeyChecking=no server` |
-| `-q` | Quiet mode, reduce output | `ssh -q server "command"` |
-
-## SRE Principles
-
-### Safety First
-- Include a "Part 0: Dry-Run Validation" section for critical commands using `--dry-run`, `--simulate`, or `--check` flags
-- Mandate backup/snapshot creation before any destructive operation step
-- Phase structure: **Pre-checks** (verify system state, backups) → **Dry-run** (validate critical commands) → **Execution** (perform operations) → **Verification** (confirm changes) → **Post-checks** (ensure system health)
-
-### Structured Output
-- Use the mandatory Command/Expected/Result format for every step
-- Organize steps into explicit phases: Pre-checks → Execution → Verification → Post-checks
-- Include a Completion Summary table tracking status per step (step, description, status emoji)
-
-### Evidence-Driven
-- Every step must have a specific "Expected" value (not vague descriptions like "should work")
-- Results must include actual values from command output (e.g., "769 assets", "24G available")
-- Log verification must reference specific journalctl filters, grep patterns, and expected log content
-
-### Audit-Ready
-- Include metadata in runbook header: Operator, Date, Change Ticket, Approved By, Environment
-- Add a "Rollback Plan" section with specific rollback commands for each critical operation
-- Preserve completed runbooks as audit artifacts with actual Result values filled in
-
-### Communication
-- Add "Escalation" to runbook header: who to contact if steps fail, with contact details
-- Include "Notifications" section: teams/channels to notify before/during/after execution
-- Summarize operation outcome in business terms for post-execution stakeholder update
+| Anti-pattern | Why it fails | Do instead |
+|---|---|---|
+| `--force` or `--yes` to avoid a prompt | May disable a protective check | Documented non-interactive mode, or STOP |
+| `--no-block` described as non-interactive | It queues the job; exit 0 is not readiness | Synchronous command, or `--no-block` plus a readiness probe |
+| `journalctl … \| grep … \| tail \|\| echo 'No errors found'` | Reports the last command's status | Fail-closed log check |
+| An unbounded `curl` in a retry loop | The step can hang | `--max-time` plus a fixed attempt count |
+| `cp -n file file.bak` after the edit as the recovery point | May hold the broken config or a stale copy | Verified pre-change artifact with provenance |
+| Results filled into the reusable runbook | Old success masquerades as new evidence | Execution record per run |
+| A dry-run phase numbered before pre-checks | Previews come after the baseline | Preparation phase |
+| Re-running an interrupted restart | New action under an old approval | Reconcile from live state |
+| An invented rollback for an irreversible action | False safety | State the loss and the informed decision |
 
 ## Output
 
-Generate the runbook as a `.md` file in the user's specified location or a sensible default (e.g., current directory or `/tmp/`).
+Save the runbook as `<slug>-runbook.md` where the user asks, or under
+`docs/runbooks/`. Save each execution record beside it as
+`<slug>-runbook.<date>-<ticket>.md`. A runbook or record file contains only
+the document: it begins with the title and ends with the last section — notes
+to the operator go in the reply, never before or inside the file. Run the
+structure check before handing either over and report its result.
