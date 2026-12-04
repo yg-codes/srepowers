@@ -13,7 +13,7 @@ without adopting its plan schema. Ships as `srepowers-core:sre-runbook`.
 ## Use cases
 
 - Document a server operation before or while performing it — restarts, config changes, deletions, read-only diagnostics
-- Execute a runbook as an **execution record**: one status row per step (`pending`, `passed`, `failed`, `blocked`, `skipped`, `unknown`) with evidence
+- Execute a runbook as an **execution record**: one status row per step (`pending`, `passed`, `failed`, `blocked`, `skipped`, `unknown`) with evidence, closed by an explicit `**Outcome:**` (`in_progress`, `succeeded`, `recovered`, `aborted`, `failed`)
 - Resume an interrupted run by reconciling live state instead of replaying a mutation
 - Reference a reusable runbook from an operation-plan task at a pinned revision
 
@@ -69,10 +69,10 @@ fail-closed commands, executed against stubbed `journalctl`, `sudo` and
 
 | Item | Purpose |
 |------|---------|
-| `scripts/validate-runbook.py` | Read-only structure check: metadata, hierarchy, per-step fields, gate placement, recovery consistency, status rows. `--next` lists the next candidate step and the STOPs owed; `--strict` rejects legacy documents |
-| `scripts/test_validate_runbook.py` | Offline contract tests, positive and negative |
+| `scripts/validate-runbook.py` | Read-only structure check: metadata (including `**Outcome:**`), hierarchy, per-step fields, gate placement (HTML-comment gates do not count), recovery consistency, status rows. `--next` lists the next candidate forward step, recovery decisions and the STOPs owed; `--strict` rejects legacy documents |
+| `scripts/test_validate_runbook.py` | Offline contract tests, positive and negative — including hidden-comment gates, recovery selection on resume, Outcome closeout and denial-vs-approval |
 | `scripts/test_skill_examples.py` | The documented commands, run against stubs: retrieval failure → STOP, matches → FAIL, clean → PASS; bounded probe |
-| `SKILL.md` | Template, step anatomy, gate matrix, recovery types, fail-closed patterns, status vocabulary, resume rules, plan reference |
+| `SKILL.md` | Template, step anatomy, gate matrix, recovery types, Outcome table, fail-closed patterns, status vocabulary, resume rules, plan reference |
 
 Exit codes of the checker: `0` structure valid (grants no permission), `1`
 invalid, `3` `--next` found STOPs to satisfy.

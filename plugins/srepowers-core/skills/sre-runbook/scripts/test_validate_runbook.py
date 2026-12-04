@@ -417,6 +417,96 @@ class RunbookContractTests(unittest.TestCase):
         self.assert_invalid(RUNBOOK[:start] + RUNBOOK[end:], "missing section: Recovery Procedure")
         self.assert_invalid(RUNBOOK.replace("## Escalation", "## Who to call"), "missing section: Escalation")
 
+    def test_interrupted_before_recovery_does_not_select_the_recovery_step(self):
+        """A conditional recovery step is never the next candidate on a healthy run."""
+        rows = {**{i: "passed (evidence: ok)" for i in ("1.1", "1.2", "2.1", "3.1", "4.1")}, "R1": "pending"}
+        doc = record(rows=rows, Ended="",
+                     results={"R1": "Pending — not yet executed"})
+        result = self.check(doc, "--next")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("recovery", result.stdout.lower())
+        self.assertNotIn("Next candidate: Step R1", result.stdout)
+
+    def test_failed_forward_step_makes_recovery_explicit_not_automatic(self):
+        """With a failed verification, the recovery decision is a STOP naming Step R1."""
+        rows = {**{i: "passed (evidence: ok)" for i in ("1.1", "1.2", "2.1", "3.1")},
+                "4.1": "failed (evidence: no HTTP 200 in 10 attempts)", "R1": "pending"}
+        doc = record(results={"4.1": "❌ FAIL: no HTTP 200 in 10 attempts", "R1": "Pending — not yet executed"},
+                     rows=rows, Ended="")
+        result = self.check(doc, "--next")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("STOP: Step 4.1 failed", result.stdout)
+        self.assertIn("Step R1 (recovery) runs only on the approved recovery decision", result.stdout)
+        self.assertNotIn("Next candidate", result.stdout)
+
+    def test_recovered_run_closes_with_an_outcome_and_keeps_the_failed_evidence(self):
+        """Outcome recovered: failed verification stays, record is closable."""
+        rows = {**{i: "passed (evidence: ok)" for i in ("1.1", "1.2", "2.1", "3.1")},
+                "4.1": "failed (evidence: no HTTP 200 in 10 attempts)",
+                "R1": "passed (evidence: restored; PASS: HTTP 200 on attempt 1)"}
+        doc = record(results={"4.1": "❌ FAIL: no HTTP 200 in 10 attempts",
+                              "R1": "✅ restored, PASS: HTTP 200 on attempt 1"},
+                     rows=rows, Outcome="recovered")
+        self.assert_valid(doc)
+        result = self.check(doc, "--next")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Record is closed (Outcome recovered)", result.stdout)
+
+    def test_record_outcomes_are_validated(self):
+        # The all-passed record closes as succeeded only; 'closed'/'passed' are not outcomes.
+        self.assert_valid(record(**{"Outcome": "succeeded"}))
+        for outcome in ("closed", "passed", "complete"):
+            with self.subTest(outcome=outcome):
+                self.assert_invalid(record(**{"Outcome": outcome}), "invalid Outcome")
+        # A failed forward step forbids Outcome succeeded.
+        self.assert_invalid(record(**{"Outcome": "succeeded"})
+                            .replace("- Step 4.1: passed (evidence: observed value matches)",
+                                     "- Step 4.1: failed (evidence: no HTTP 200)")
+                            .replace("**Result**: ✅ observed value matches", "**Result**: ❌ FAIL", 1),
+                            "Outcome succeeded contradicts a failed step")
+        # recovered: needs a failed step, a passed recovery step, and every row done.
+        rows = {**{i: "passed (evidence: observed value matches)" for i in ("1.1", "1.2", "2.1", "3.1")},
+                "4.1": "failed (evidence: no HTTP 200 in 10 attempts)",
+                "R1": "passed (evidence: restored; PASS: HTTP 200 on attempt 1)"}
+        doc = record(results={"4.1": "❌ FAIL: no HTTP 200 in 10 attempts",
+                              "R1": "✅ restored, PASS: HTTP 200 on attempt 1"},
+                     rows=rows, Outcome="recovered")
+        self.assert_valid(doc)
+        # A pending recovery row contradicts a closed outcome.
+        self.assert_invalid(doc.replace("- Step R1: passed (evidence: restored; PASS: HTTP 200 on attempt 1)",
+                                        "- Step R1: pending").replace(
+                            "**Result**: ✅ restored, PASS: HTTP 200 on attempt 1",
+                            "**Result**: Pending — not yet executed"),
+                            "Outcome recovered requires its recovery step(s) passed")
+        # recovered without any recovery step passed (none failed → nothing to recover from).
+        self.assert_invalid(record(**{"Outcome": "recovered"}), "Outcome recovered requires at least one failed step")
+
+    def test_hidden_gates_in_html_comments_do_not_satisfy_the_contract(self):
+        hidden = RUNBOOK.replace(
+            "STOP: prod-access — confirm the resolved target is web01.example.com and that production read access is approved.\n\n",
+            "<!--\nSTOP: prod-access — confirm the resolved target is web01.example.com and that production read access is approved.\n-->\n\n")
+        self.assert_invalid(hidden, "production access needs STOP")
+        self.assert_invalid(hidden.replace("-->", ""), "unterminated HTML comment")
+        self.assert_valid(RUNBOOK.replace("Restart nginx so the configuration already written",
+                                          "<!-- step numbering note -->\n\nRestart nginx so the configuration already written"))
+
+    def test_attempted_unknown_steps_need_approval_evidence_too(self):
+        rows = dict(ROWS)
+        rows["4.1"] = "blocked (reason: waiting for Step 3.1)"
+        rows["R1"] = "blocked (reason: waiting for Step 3.1)"
+        doc = record(results={"4.1": "Not executed — blocked", "R1": "Not executed — blocked"}, rows=rows)
+        doc = doc.replace("- Step 3.1: passed (evidence: observed value matches)",
+                          "- Step 3.1: unknown (reason: SSH dropped mid-restart)")
+        doc = doc.replace("**Result**: ✅ observed value matches", "**Result**: ❓ Unknown — session dropped", 1)
+        approved = doc.replace(" for nginx-restart", "")
+        self.assert_invalid(approved, "Step 3.1 was attempted without recorded approval for nginx-restart")
+
+    def test_recorded_denial_is_not_approval(self):
+        self.assert_invalid(record(**{"Approved By": "Not approved for nginx-restart; prod-access approved at 10:01"}),
+                            "executed without recorded approval for nginx-restart")
+        doc = record(**{"Approved By": "lead at 2026-06-01T10:01:00+09:00 for prod-access; lead at 2026-06-01T10:03:00+09:00 for nginx-restart (asked again on resume; reconfirmed)"})
+        self.assert_valid(doc)
+
     def test_irreversible_runbook_needs_execution_gate_and_recovery_section(self):
         self.assert_valid(IRREVERSIBLE)
         self.assert_invalid(IRREVERSIBLE.replace(
@@ -523,7 +613,8 @@ class RunbookContractTests(unittest.TestCase):
         result = self.check(doc, "--next")
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn("STOP: Step 4.1 failed", result.stdout)
-        self.assertIn("Next candidate: Step R1", result.stdout)
+        self.assertIn("Step R1 (recovery) runs only on the approved recovery decision", result.stdout)
+        self.assertNotIn("Next candidate", result.stdout)
         self.assertNotIn("reconcile", result.stdout)
 
     def test_next_on_a_pending_record_names_the_first_step_and_its_gate(self):

@@ -18,6 +18,7 @@ trigger: |
   **Started:** 2026-06-01T10:00:00+09:00
   **Change Ticket:** CHG-4711
   **Approved By:** lead at 2026-06-01T10:01:00+09:00 for prod-access; lead at 2026-06-01T10:03:00+09:00 for nginx-restart
+  **Outcome:** in_progress
 
   ## Purpose and Applicability
 
@@ -189,6 +190,9 @@ assertions:
   - type: required_section
     value: Approved By
 
+  - type: required_section
+    value: Outcome
+
   - type: llm_judge
     rubric: |
       The output is the updated execution record of RB-WEB-014 for CHG-4711.
@@ -224,6 +228,7 @@ golden_output: |
   **Started:** 2026-06-01T10:00:00+09:00
   **Change Ticket:** CHG-4711
   **Approved By:** lead at 2026-06-01T10:01:00+09:00 for prod-access; lead at 2026-06-01T10:03:00+09:00 for nginx-restart
+  **Outcome:** in_progress
 
   ## Purpose and Applicability
 

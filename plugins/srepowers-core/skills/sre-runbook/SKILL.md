@@ -228,8 +228,18 @@ STOP: [action-gate label] — [checks to confirm] and approve [the exact action,
 ````
 
 An execution record adds `**Operator:**`, `**Started:**`, `**Change Ticket:**`
-and `**Approved By:**` (who approved which gate, when), and `**Ended:**` once
-no step is open. Its `**Environment / Target:**` holds exactly one environment
+and `**Approved By:**` (who approved which gate, when). While it runs it also
+carries `**Outcome:** in_progress`, and one of these closes it:
+
+| `**Outcome:**` | Meaning | Requires |
+|---|---|---|
+| `in_progress` | Execution ongoing | `**Started:**`; no close |
+| `succeeded` | Intended outcome verified | Every step `passed`/`skipped`; no failed step; `**Ended:**` |
+| `recovered` | Operation failed; recovery executed and verified | At least one `failed` step, its recovery step `passed`; the failed evidence stays; `**Ended:**` |
+| `aborted` | Intentionally terminated before completion | `**Ended:**` |
+| `failed` | Terminated unsuccessfully | `**Ended:**` |
+
+Its `**Environment / Target:**` holds exactly one environment
 and the resolved target — no placeholders.
 
 ## Step Anatomy
@@ -273,7 +283,9 @@ STOP: nginx-restart — confirm Steps 1.1 to 2.1 passed and approve restarting n
   recovery is covered by the same approval.
 - The approver sees the target and the action; the record later cites the
   label in `**Approved By:**`.
-- The reusable runbook never says a gate is already approved.
+- The reusable runbook never says a gate is already approved. A denial
+  recorded in the metadata ("not approved for X", "X denied") is not
+  approval, and the checker treats it as absent.
 
 | Excuse | Reality |
 |---|---|
@@ -361,6 +373,9 @@ Worst case: 10 × (3 s + 2 s) = 50 s. State the bound in Expected.
 - `grep -c` exits 1 on a zero count, and `cmd | tail` hides `cmd`'s exit
   code. Capture to a file, check the retrieval exit code, then inspect the
   file.
+- Count structured entries, not display lines. `aws --output text` can wrap
+  several tab-separated values onto one line, so `wc -l` is not an object
+  count: get JSON (`--output json`) and count the parsed entries.
 - Print the denominator — how many lines or items were examined. "0 problems"
   out of 0 examined is not a result.
 
@@ -403,15 +418,24 @@ Completion Summary.
   the step as `passed` with exactly that evidence, or leave it `unknown` and
   STOP for the operator. Re-running a restart to "finish" it is a new action
   under the old approval.
+- Forward steps and recovery steps are decided differently. A recovery step
+  (letter-prefixed id like `Step R1`, or a restore/rollback title) never runs
+  because it is the next pending line: on a healthy run it is closed as
+  `skipped`; after a failed forward step it runs only on the approved
+  recovery decision, named by the STOP.
 - Re-verify the resolved target and environment, and that each recorded
   approval still covers the same action. A missing gate or unreconciled state
-  means STOP.
+  means STOP. A `failed` or `unknown` step must also show that its attempt
+  was authorized: a passed, failed or unknown step behind a gate needs its
+  label recorded in `**Approved By:**`.
 - Read-only checks may be re-run; mutations may not.
 - Reconciliation is written into the record itself — the step's Result and
-  status row carry the evidence — not into a separate report.
+  its status row carry the evidence — not into a separate report.
 - `validate-runbook.py RECORD --next` lists the next candidate step and the
   STOPs still owed (unknown, failed or blocked steps; gates without recorded
-  approval). Exit 3 means STOP; exit 0 grants no permission.
+  approval; a pending recovery step that needs a decision). A record closed
+  with an `**Outcome:**` reports the outcome and selects nothing. Exit 3
+  means STOP; exit 0 grants no permission.
 
 ## Structure Check
 
@@ -421,7 +445,9 @@ python3 /absolute/path/to/sre-runbook/scripts/validate-runbook.py RUNBOOK.md [--
 
 The helper is read-only and needs only Python 3. It checks metadata,
 hierarchy, the fields of every step, gate placement, recovery consistency and
-status rows. Exit 1 names the defect; fix it before executing. Exit 0 means
+status rows. HTML comments are invisible structure: a STOP gate inside
+`<!-- … -->` does not exist, and an unclosed comment is rejected. Exit 1
+names the defect; fix it before executing. Exit 0 means
 the structure is valid, not that the commands are right or approval exists —
 review those yourself. Documents without `**Document:**` are legacy: only
 their step fields are checked (`--strict` rejects them). If the tooling is
