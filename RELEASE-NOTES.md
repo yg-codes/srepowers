@@ -1,11 +1,14 @@
 # Release Notes
 
-## Unreleased
+## 5.43.0 — operation-plan execution contract
 
-- Isolate operation task briefs at section boundaries and reject duplicate IDs.
-- Add version 2 operation plans with explicit scope, prerequisites, approval
-  gates and recovery types. Legacy scalar plans remain supported. Both execution
-  skills recheck state on resume and support review evidence without Git commits.
+Core and infra plugins harden the operation-plan workflow.
+`writing-operation-plans` gains a shared execution contract: version 2 plans
+declare explicit scope, prerequisites, approval gates and recovery types, and
+legacy scalar `environment` plans keep working unchanged. Task briefs now stop
+at section boundaries and reject duplicate task IDs. Both execution skills
+recheck prerequisites and approvals on resume, and read-only or live-only
+tasks review from recorded evidence instead of requiring a Git commit.
 
 ## 5.42.0 — SREPowers public edition
 
