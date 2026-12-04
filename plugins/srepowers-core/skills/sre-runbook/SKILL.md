@@ -282,10 +282,11 @@ STOP: nginx-restart — confirm Steps 1.1 to 2.1 passed and approve restarting n
   checks to confirm, and the exact action to approve — including whether
   recovery is covered by the same approval.
 - The approver sees the target and the action; the record later cites the
-  label in `**Approved By:**`.
-- The reusable runbook never says a gate is already approved. A denial
-  recorded in the metadata ("not approved for X", "X denied") is not
-  approval, and the checker treats it as absent.
+  label in `**Approved By:**`. Approval is an explicit affirmative tied to
+  the label — `approved <label> …` or `<label> … approved`. Denials and
+  pending states (`nginx-restart denied`, `awaiting approval for X`, a bare
+  label mention) are not approval and must not be written as if they were.
+- The reusable runbook never says a gate is already approved.
 
 | Excuse | Reality |
 |---|---|
@@ -375,7 +376,15 @@ Worst case: 10 × (3 s + 2 s) = 50 s. State the bound in Expected.
   file.
 - Count structured entries, not display lines. `aws --output text` can wrap
   several tab-separated values onto one line, so `wc -l` is not an object
-  count: get JSON (`--output json`) and count the parsed entries.
+  count: get JSON (`--output json`) and count the parsed entries with a
+  parser that fails closed — a parse failure, a shape error or a count
+  mismatch must exit non-zero, never fall through to a final `echo`.
+- Verify identity and destructive scope in ONE execution context. The
+  profile that resolves to the approved account on your workstation is not
+  proven to resolve to it on another host: caller identity, inventory and
+  deletion run on the same host, the account is re-verified immediately
+  before destructive steps, and owner-pinning flags (`--expected-bucket-owner`)
+  are used where the API supports them.
 - Print the denominator — how many lines or items were examined. "0 problems"
   out of 0 examined is not a result.
 
@@ -418,11 +427,12 @@ Completion Summary.
   the step as `passed` with exactly that evidence, or leave it `unknown` and
   STOP for the operator. Re-running a restart to "finish" it is a new action
   under the old approval.
-- Forward steps and recovery steps are decided differently. A recovery step
-  (letter-prefixed id like `Step R1`, or a restore/rollback title) never runs
-  because it is the next pending line: on a healthy run it is closed as
-  `skipped`; after a failed forward step it runs only on the approved
-  recovery decision, named by the STOP.
+- Forward steps and recovery steps are decided differently. Which steps are
+  recovery is structural: steps under the Recovery Procedure section. A
+  forward pre-check whose title mentions recovery is a forward step, and a
+  recovery step never runs because it is the next pending line: on a healthy
+  run it is closed as `skipped`; after a failed forward step it runs only on
+  the approved recovery decision, named by the STOP.
 - Re-verify the resolved target and environment, and that each recorded
   approval still covers the same action. A missing gate or unreconciled state
   means STOP. A `failed` or `unknown` step must also show that its attempt

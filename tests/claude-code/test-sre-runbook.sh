@@ -43,7 +43,7 @@ for outcome in in_progress succeeded recovered aborted failed; do
   require -- "\`$outcome\`" "$SKILL" || errors=$((errors + 1))
 done
 require -- 'HTML comments are invisible structure' "$SKILL" || errors=$((errors + 1))
-require -- 'denial' "$SKILL" || errors=$((errors + 1))
+require -- "Denials and" "$SKILL" || errors=$((errors + 1))
 require -- "closed as" "$SKILL" || errors=$((errors + 1))
 require -- '--output json' "$SKILL" || errors=$((errors + 1))
 for type in read-only reversible recoverable irreversible; do

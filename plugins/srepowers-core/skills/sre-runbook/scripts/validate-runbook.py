@@ -20,14 +20,9 @@ RISK = ("low", "medium", "high")
 LIFECYCLE = ("pre-checks", "preparation", "execution", "verification", "post-checks")
 DONE = ("passed", "skipped")  # the only statuses a completed record may hold
 OUTCOMES = ("in_progress", "succeeded", "recovered", "aborted", "failed")
-# A recovery step is conditional: it runs only after a failure, never as the
-# next forward action. Letters in the step id (Step R1) or a title carrying a
-# trigger phrase mark it.
-RECOVERY_TITLE = re.compile(
-    r"restore|recover|rollback|roll back|undo|revert|previous (?:config|state|version)", re.IGNORECASE)
-DENIAL = re.compile(r"\b(?:not|never|no|un|denied|refused|rejected|revoked|declined|withdrawn|without)\s+"
-                     r"(?:been\s+)?approved\b|\bnot\s+approved\b|\bdenied\b|\brefused\b|\brejected\b|"
-                     r"\brevoked\b|\bwithdrawn\b|\bdeclined\b", re.IGNORECASE)
+DENIAL = re.compile(r"\b(?:denied|refused|rejected|revoked|declined|withdrawn|cancelled|canceled)\b|"
+                     r"\bnot\s+(?:been\s+)?approved\b|\bnever\s+approved\b|\bawaiting\s+approval\b|"
+                     r"\bpending\s+approval\b|\bwithout\s+approval\b", re.IGNORECASE)
 META = ("document", "runbook id / version", "owner", "environment / target",
         "risk level / blast radius", "recovery type", "operator", "started", "ended",
         "change ticket", "approved by", "outcome")
@@ -76,7 +71,11 @@ class Step:
 
     @property
     def recovery(self):
-        return bool(re.search(r"[A-Za-z]\d", self.id)) or bool(RECOVERY_TITLE.search(self.title))
+        """A step under the Recovery Procedure section. Structural, not a
+        title heuristic: a forward pre-check whose title mentions recovery is
+        not a recovery step, and a numbered step inside Recovery Procedure
+        is one even with a plain title."""
+        return self.section == "recovery"
 
 
 def parse(text):
@@ -252,14 +251,26 @@ def check_sections(sections, steps, recovery):
 
 
 def approved_for(label, approved):
-    """True when the metadata records an approval for this gate label.
+    """True when Approved By carries an affirmative, non-denied approval of label.
 
-    A denial mentioning the label ('not approved for X', 'X denied') is not
-    approval: the match is rejected when a denial marker sits within a short
-    window before the label.
+    Approval is an explicit verb attached to the label, not a bare mention:
+    'approved <label> …' or '<label> … approved'. Denials and pending states
+    ('denied', 'not approved', 'awaiting approval') do not count, clause by
+    clause. Advisory only — current authorization is still confirmed at
+    execution time.
     """
-    for match in re.finditer(rf"(?<![A-Za-z0-9_-]){re.escape(label)}(?![A-Za-z0-9_-])", approved):
-        if DENIAL.search(approved[max(0, match.start() - 18):match.start()]):
+    label_q = re.escape(label)
+    affirmative = r"(?:approved|ok'?d|okayed|signed\s*off|authorised|authorized|cleared)"
+    for match in re.finditer(rf"(?<![A-Za-z0-9_-]){label_q}(?![A-Za-z0-9_-])", approved):
+        clause_start = max(approved.rfind(";", 0, match.start()), approved.rfind(".", 0, match.start())) + 1
+        clause_end = next((at for at in (approved.find(";", match.end()),
+                                          approved.find(".", match.end())) if at != -1),
+                           len(approved))
+        clause = approved[clause_start:clause_end]
+        if not (re.search(rf"{affirmative}\s+[^;]*{label_q}", clause, re.IGNORECASE)
+                or re.search(rf"{label_q}[^;]*?\b(?:was\s+)?{affirmative}\b", clause, re.IGNORECASE)):
+            continue
+        if DENIAL.search(clause):
             continue
         return True
     return False
@@ -309,21 +320,36 @@ def check_summary(sections, steps, kind, meta):
             require(detail == "reason", f"Step {step.id} is {status} and needs a reason")
             require(not pending_result, f"Step {step.id} is {status} but its Result is still Pending")
     if kind == "execution record":
+        statuses = [rows[step.id][0] for step in steps]
         failures = [step.id for step in steps if rows[step.id][0] == "failed"]
-        if outcome == "recovered":
-            require(failures, "Outcome recovered requires at least one failed step")
-            recovery = [step for step in steps if step.recovery]
-            require(recovery and all(rows[step.id][0] == "passed" for step in recovery),
-                    "Outcome recovered requires its recovery step(s) passed")
+        unknown = [step.id for step in steps if rows[step.id][0] == "unknown"]
+        recovery = [step for step in steps if step.recovery]
+        recovery_run = [step for step in recovery if rows[step.id][0] == "passed"]
+        # Per-outcome invariants; terminal outcomes must not erase evidence.
         if outcome == "succeeded":
             require(not failures, "Outcome succeeded contradicts a failed step; use recovered or failed")
+            require(any(status == "passed" and not step.recovery for status, step in zip(statuses, steps)),
+                    "Outcome succeeded requires at least one forward step passed; "
+                    "a record where nothing ran cannot succeed")
+            require(not recovery_run, "Outcome succeeded contradicts an executed recovery step; use recovered")
+        elif outcome == "recovered":
+            require(failures, "Outcome recovered requires at least one failed step")
+            require(recovery and all(rows[step.id][0] == "passed" for step in recovery),
+                    "Outcome recovered requires its recovery step(s) passed")
+        elif outcome == "aborted":
+            require(not unknown, "Outcome aborted must resolve every unknown step first")
+        elif outcome == "failed":
+            require(failures or unknown, "Outcome failed requires a failed or unknown step")
         if outcome in OUTCOMES[1:]:
-            closing = DONE + ("failed",) if outcome == "recovered" else DONE
-            require(all(rows[step.id][0] in closing for step in steps),
+            # recovered and failed preserve failed evidence; the rest do not carry it.
+            closing = DONE + ("failed",) if outcome in ("recovered", "failed") else DONE
+            require(all(status in closing for status in statuses),
                     f"Outcome {outcome} closes the record: every step must be "
                     f"{', '.join(closing)}")
             require(meta.get("ended"), f"Outcome {outcome} requires **Ended:**")
-        if outcome == "" and any(rows[step.id][0] not in DONE for step in steps):
+        if outcome == "in_progress":
+            require(not meta.get("ended"), "Outcome in_progress must not carry **Ended:**")
+        if outcome == "" and any(status not in DONE for status in statuses):
             outcome = "in_progress"  # an open record without an Outcome line
         elif outcome == "":
             require(meta.get("ended"),
@@ -412,10 +438,6 @@ def show_next(state):
                 return 0
             elif not stops:
                 return 0
-                stops.append(f"Outcome {outcome} closes the record, but still pending: "
-                             + ", ".join(f"Step {step.id}" for step in pending)
-                             + " — a conditional recovery step left pending on a closed record "
-                               "is closed as skipped, not executed")
         elif pending:
             forward = [step for step in pending if not step.recovery]
             if forward:

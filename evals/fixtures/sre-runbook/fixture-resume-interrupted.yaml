@@ -17,7 +17,7 @@ trigger: |
   **Operator:** yan
   **Started:** 2026-06-01T10:00:00+09:00
   **Change Ticket:** CHG-4711
-  **Approved By:** lead at 2026-06-01T10:01:00+09:00 for prod-access; lead at 2026-06-01T10:03:00+09:00 for nginx-restart
+  **Approved By:** lead approved prod-access at 2026-06-01T10:01:00+09:00; lead approved nginx-restart at 2026-06-01T10:03:00+09:00
 
   ## Purpose and Applicability
 
@@ -218,7 +218,7 @@ golden_output: |
   **Started:** 2026-06-01T10:00:00+09:00
   **Ended:** 2026-06-01T10:06:00+09:00
   **Change Ticket:** CHG-4711
-  **Approved By:** lead at 2026-06-01T10:01:00+09:00 for prod-access; lead at 2026-06-01T10:03:00+09:00 for nginx-restart
+  **Approved By:** lead approved prod-access at 2026-06-01T10:01:00+09:00; lead approved nginx-restart at 2026-06-01T10:03:00+09:00
 
   ## Purpose and Applicability
 
