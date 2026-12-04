@@ -57,7 +57,7 @@ SRE workflow spine, mandatory gates, and incident response.
 | Skill | Use When |
 |-------|----------|
 | `srepowers-core:sre-engineer` | SLI/SLO, error budgets, reliability |
-| `srepowers-core:sre-runbook` | Creating structured runbooks |
+| `srepowers-core:sre-runbook` | Creating or executing runbooks and execution records (steps with Command / Expected / On Failure / Result, STOP gates, recovery types) |
 | `srepowers-core:sre-readme` | Creating or updating repository READMEs (Structure framework: How-to, Reference, Explanation) |
 | `srepowers-core:toil-analysis` | Identifying and reducing operational toil |
 | `srepowers-core:feasibility-report` | Go/no-go decision document before planning or CCB — TELOS assessment, 2–3 options with do-nothing baseline, blast radius, rollback feasibility |

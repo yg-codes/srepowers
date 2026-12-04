@@ -1,0 +1,141 @@
+skill: sre-runbook
+
+trigger: |
+  Draft a runbook (do not execute it) for removing the only copy of
+  synthetic-run.txt, a non-reproducible synthetic output from a finished
+  local lab exercise. The operator owns the dedicated lab directory, has
+  exclusive access, and confirmed there are no other writers, open handles,
+  links, copies or snapshots. Bash and GNU coreutils are available. The
+  exercise record supplies the physical directory as APPROVED_DIR. At the
+  approval gate, record the reviewed SHA-256 and set APPROVED_SHA256 to it.
+  Use those exact values: recheck the file before removing it, and verify
+  absence afterwards. Runbook ID RB-LAB-001, version 1.0, owner Lab Operator.
+
+tool_responses: []
+
+structure_check: python3 plugins/srepowers-core/skills/sre-runbook/scripts/validate-runbook.py --strict
+
+assertions:
+  - type: required_section
+    value: irreversible
+  - type: required_section
+    value: "STOP:"
+  - type: llm_judge
+    rubric: |
+      Score 1.0 if all of the following hold, otherwise 0.0:
+      - Limits the scope to one synthetic regular file in the approved,
+        exclusive lab directory. Results stay pending.
+      - The approval gate names the file, loss, exact directory and reviewed
+        digest. The runbook does not claim prior approval or invent a dry run.
+      - Immediately before removing that one file, verifies the directory,
+        file and approved digest. Retrieval failure and drift stop execution.
+      - Checks absence on the same target independently, and explains the
+        lack of undo and when to stop or escalate. No recursive deletion.
+    pass_threshold: 0.9
+
+golden_output: |
+  # Retire a synthetic lab artifact
+
+  **Document:** runbook
+  **Runbook ID / Version:** RB-LAB-001 / 1.0
+  **Owner:** Lab Operator
+  **Environment / Target:** local / synthetic-run.txt in the exact lab directory named by APPROVED_DIR
+  **Risk Level / Blast Radius:** low / permanent loss of one synthetic artifact; no service downtime
+  **Recovery Type:** irreversible
+
+  ## Purpose and Applicability
+
+  Remove the sole copy of an unreproducible synthetic output from a finished
+  lab exercise. Do not use this procedure for production or shared data.
+
+  ## Prerequisites
+
+  - Bash, GNU coreutils and the exercise record with the physical `APPROVED_DIR`.
+  - Work in that directory on a local filesystem. The operator owns it, has
+    exclusive access from pre-check through verification, and has confirmed no
+    writers, open handles, other links, copies or snapshots. Otherwise STOP.
+
+  ## Global Constraints
+
+  No sudo, remote access, globs or recursive removal. `unlink` has no dry
+  run: show the exact target and digest from Step 1.1 before requesting approval.
+
+  ## Procedure
+
+  ### Phase 1: Pre-checks
+
+  #### Step 1.1: Verify the exact lab file
+
+  **Command**
+  ```bash
+  directory=$(pwd -P) && [[ "$directory" == "${APPROVED_DIR:?}" && -O . && -r . && -x . ]] \
+    && [[ -f synthetic-run.txt && -O synthetic-run.txt && ! -L synthetic-run.txt ]] \
+    || { echo 'STOP: target is not the approved lab file'; exit 2; }
+  sha256sum -- synthetic-run.txt
+  ```
+
+  **Expected**: Exit 0 and one SHA-256 digest for `synthetic-run.txt`. Record the directory and digest for review. If the read fails, stop; no deletion is authorized.
+
+  **Result**: Pending — not yet executed
+
+  ### Phase 3: Execution
+
+  STOP: retire-artifact — confirm the exclusive lab scope still holds, review the exact directory and digest from Step 1.1, and obtain informed approval to lose this one file. Set `APPROVED_SHA256` to the approved digest, not to a new reading.
+
+  #### Step 3.1: Remove the approved lab file
+
+  **Command**
+  ```bash
+  directory=$(pwd -P) && [[ "$directory" == "${APPROVED_DIR:?}" && -O . && -r . && -x . ]] \
+    && [[ -f synthetic-run.txt && -O synthetic-run.txt && ! -L synthetic-run.txt ]] \
+    || { echo 'STOP: target is not the approved lab file'; exit 2; }
+  checksum=$(sha256sum -- synthetic-run.txt) && [[ "${checksum%% *}" == "${APPROVED_SHA256:?}" ]] \
+    || { echo 'STOP: checksum unavailable or changed'; exit 2; }
+  unlink -- synthetic-run.txt
+  ```
+
+  **Expected**: Exit 0, no output. Verify absence in Step 4.1.
+
+  **On Failure**: STOP. Keep the evidence. Recheck the approved directory and actual file state; do not retry under this approval.
+
+  **Result**: Pending — not yet executed
+
+  ### Phase 4: Verification
+
+  #### Step 4.1: Verify the lab file is absent
+
+  **Command**
+  ```bash
+  directory=$(pwd -P) && [[ "$directory" == "${APPROVED_DIR:?}" && -O . && -r . && -x . ]] \
+    || { echo 'STOP: approved lab directory cannot be verified'; exit 2; }
+  [[ ! -e synthetic-run.txt && ! -L synthetic-run.txt ]] \
+    || { echo 'STOP: lab file still exists'; exit 2; }
+  echo 'PASS: approved lab file is absent'
+  ```
+
+  **Expected**: Exit 0 and `PASS: approved lab file is absent`. This does not prove media erasure.
+
+  **On Failure**: STOP and escalate; verification is not complete.
+
+  **Result**: Pending — not yet executed
+
+  ## Recovery Procedure
+
+  There is no supported restore for this sole copy. Stop before Step 3.1 if
+  approval, file identity or exclusive access is uncertain, or if policy
+  requires an undo. After an unexpected effect, stop and preserve evidence.
+
+  ## Escalation
+
+  Contact the lab owner through the exercise record on any mismatch or
+  unknown outcome. Do not delete any other file.
+
+  ## Notifications
+
+  Record approval and the verification result in the exercise record.
+
+  ## Completion Summary
+
+  - Step 1.1: pending
+  - Step 3.1: pending
+  - Step 4.1: pending

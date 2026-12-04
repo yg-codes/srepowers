@@ -261,6 +261,7 @@ Use these header fields in version 2 tasks. Omit optional fields that do not app
 | **Rollback** | **Yes** | Undo, restore/rebuild, containment and loss bounds, or `N/A (read-only)` |
 | **Side Effects Check** | For changes | Command to verify adjacent systems unaffected |
 | **Interfaces** | When tasks share state | Consumes/Produces — exact names and values crossing task boundaries |
+| **Runbook**, **Runbook Revision**, **Runbook Scope** | When the task executes a reusable runbook | Path, the commit SHA that holds it, and the phases or steps this task covers — all three together |
 
 Because subagent-driven-operation hands each operator only its own task brief, the **Interfaces** block is the contract across task boundaries: it is how an isolated subagent learns the exact resource names and values that neighboring tasks produce or expect. Omit it only when tasks are fully independent.
 
