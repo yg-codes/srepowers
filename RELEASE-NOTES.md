@@ -1,21 +1,23 @@
 # Release Notes
 
-## Unreleased
+## 5.44.0 — sre-runbook safety contract
 
-- `sre-runbook` aligns with the operation execution contract without adding a task
-  hierarchy: Runbook → optional Phase → Step, an authoritative template, STOP
-  gates for production access and for the action, the four recovery types, and a
-  separation between the reusable runbook and per-execution records with explicit
-  passed, failed, blocked, skipped and unknown states and a reconcile-before-retry
-  resume rule. Non-interactive flags no longer stand in for approval, `--force`
-  is never recommended for prompts, and the log-check and readiness-probe examples
-  fail closed.
-- Ships `validate-runbook.py`, a read-only structure check with `--next` and
-  `--strict`, whose unit tests also validate every `sre-runbook` fixture golden.
-- `skill-test-runner` fixtures may declare `structure_check` to run a checker on
-  the captured output; `fixture-lint` verifies the command names an existing script.
-- Operation-plan tasks may reference a pinned runbook (`Runbook`, `Runbook Revision`,
-  `Runbook Scope`); `validate-plan.py` requires all three and a commit SHA.
+`sre-runbook` adopts the operation-plan execution safety principles without a
+task hierarchy: Runbook → optional Phase → Step, an authoritative template,
+STOP gates for production access and for the action, and the four recovery
+types. The reusable runbook stays pending; each execution is a separate record
+with passed, failed, blocked, skipped and unknown rows, a required `Outcome`
+(`in_progress`, `succeeded`, `recovered`, `aborted`, `failed`), structured
+`Approval Evidence` and a reconcile-before-retry resume rule. Recorded evidence
+is audit history — every gated step still needs a current decision — and
+non-interactive flags never stand in for approval.
+
+Ships `validate-runbook.py`, a read-only structure check (`--next`, `--strict`)
+whose tests validate every fixture golden and run the documented commands
+against stubs. `skill-test-runner` fixtures may declare `structure_check` to
+run a checker on the captured output, and `fixture-lint` verifies that command.
+Operation-plan tasks may pin a runbook (`Runbook`, `Runbook Revision`,
+`Runbook Scope`); `validate-plan.py` requires all three and a commit SHA.
 
 ## 5.43.0 — operation-plan execution contract
 
