@@ -1,5 +1,22 @@
 # Release Notes
 
+## Unreleased
+
+- `sre-runbook` aligns with the operation execution contract without adding a task
+  hierarchy: Runbook → optional Phase → Step, an authoritative template, STOP
+  gates for production access and for the action, the four recovery types, and a
+  separation between the reusable runbook and per-execution records with explicit
+  passed, failed, blocked, skipped and unknown states and a reconcile-before-retry
+  resume rule. Non-interactive flags no longer stand in for approval, `--force`
+  is never recommended for prompts, and the log-check and readiness-probe examples
+  fail closed.
+- Ships `validate-runbook.py`, a read-only structure check with `--next` and
+  `--strict`, whose unit tests also validate every `sre-runbook` fixture golden.
+- `skill-test-runner` fixtures may declare `structure_check` to run a checker on
+  the captured output; `fixture-lint` verifies the command names an existing script.
+- Operation-plan tasks may reference a pinned runbook (`Runbook`, `Runbook Revision`,
+  `Runbook Scope`); `validate-plan.py` requires all three and a commit SHA.
+
 ## 5.43.0 — operation-plan execution contract
 
 Core and infra plugins harden the operation-plan workflow.

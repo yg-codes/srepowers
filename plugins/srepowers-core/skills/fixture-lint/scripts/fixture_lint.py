@@ -48,6 +48,9 @@ ASSERTION_KEYS = {
 
 
 RUBRIC_ITEM_RE = re.compile(r"^\s*-\s+\S", re.MULTILINE)
+# `structure_check: python3 plugins/<plugin>/skills/<skill>/scripts/x.py [args]` — the
+# script path is the second token and must exist relative to the repo root.
+STRUCTURE_CHECK = re.compile(r"^(?:python3|bash)\s+(\S+)(?:\s.*)?$")
 DEDUCTION_RE = re.compile(r"deduct\s+([0-9]*\.?[0-9]+)\s+for each", re.IGNORECASE)
 # "It ends with the `net: -<N> lines possible.` footer." — the demand that the
 # output TERMINATE with something, plus the literal that must come last.
@@ -253,6 +256,20 @@ def lint_file(path):
         if tr.get("tool") == "bash" and "(exit code:" not in str(tr.get("response") or ""):
             info("bash-response-no-exit-code", "bash response has no `(exit code: N)` line — "
                                                "store convention for bash mocks")
+
+    if "structure_check" in d:
+        check = d["structure_check"]
+        match = STRUCTURE_CHECK.match(check.strip()) if isinstance(check, str) else None
+        if not (isinstance(check, str) and check.strip()):
+            warn("structure-check-not-a-command",
+                 "`structure_check` must be a non-empty command string such as "
+                 "`python3 plugins/<plugin>/skills/<skill>/scripts/validate-x.py`")
+        else:
+            script = FIXTURES_DIR.parent.parent / match.group(1) if match else None
+            if script is None or not script.is_file():
+                warn("structure-check-script-missing",
+                     f"`structure_check` names no existing repo-relative script: {check.strip()!r} — "
+                     "the runner would fail the fixture on every run")
 
     return findings
 

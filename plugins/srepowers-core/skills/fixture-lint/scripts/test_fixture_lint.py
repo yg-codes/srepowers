@@ -580,5 +580,25 @@ class TestScanDenominator(unittest.TestCase):
                          "an explicitly named missing file must WARN, not vanish")
 
 
+class TestStructureCheck(unittest.TestCase):
+    """`structure_check` names a repo-relative checker the runner executes on the output."""
+
+    VALID = "structure_check: python3 plugins/srepowers-core/skills/fixture-lint/scripts/fixture_lint.py --strict\n"
+
+    def test_existing_script_is_clean(self):
+        self.assertEqual([], lint_file(write_fixture(GOOD + self.VALID)))
+
+    def test_missing_script_is_flagged(self):
+        findings = lint_file(write_fixture(GOOD + "structure_check: python3 plugins/nowhere/scripts/validate-x.py\n"))
+        self.assertIn("structure-check-script-missing", rules(findings))
+
+    def test_empty_or_non_command_value_is_flagged(self):
+        for value in ('structure_check: ""\n', "structure_check: 3\n", "structure_check: run the checker\n"):
+            with self.subTest(value=value):
+                findings = lint_file(write_fixture(GOOD + value))
+                rule = rules(findings)
+                self.assertTrue({"structure-check-not-a-command", "structure-check-script-missing"} & set(rule), rule)
+
+
 if __name__ == "__main__":
     unittest.main()

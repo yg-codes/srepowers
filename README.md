@@ -257,7 +257,7 @@ codex plugin marketplace upgrade srepowers-marketplace
 
 | Skill | Purpose |
 |------|---------|
-| `sre-runbook` | Structured runbook generation |
+| `sre-runbook` | Executable runbooks and execution records — Command / Expected / On Failure / Result, approval gates, recovery types |
 | `sre-readme` | Structured README generation (How-to / Reference / Explanation) |
 | `toil-analysis` | Toil identification and reduction |
 | `progressive-delivery` | Canary and blue-green deployments |

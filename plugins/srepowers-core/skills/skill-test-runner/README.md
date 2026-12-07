@@ -36,6 +36,7 @@ run it with the `srepowers-core:skill-test-runner` skill.
 | `numeric_within_tolerance` | Regex-extracted number within `tolerance_pct` of expected |
 | `required_table_column` | Markdown table under a section has a matching header column |
 | `llm_judge` | Scored 0.0–1.0 against a rubric and golden; passes at threshold |
+| `structure_check` (fixture key, optional) | A repo-relative checker command run on the captured output (Step 5a); non-zero exit fails the run — enforces a per-item document contract mechanically |
 
 - `SKILL.md` — 7 runner steps, fixture shape, scoring rules, script-vs-fixture cwd gotcha
 - `scripts/extract_packet.py` — packet-file mode for prompts over ~30 KB; keeps golden and assertions out of the agent prompt

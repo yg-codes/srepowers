@@ -18,6 +18,8 @@ ENVIRONMENTS = ("local", "sit", "uat", "prod", "mgmt")
 PRODUCTION = ("prod", "mgmt")
 RECOVERY = ("read-only", "reversible", "recoverable", "irreversible")
 CONTROLS = ("Environment", "Target", "Depends On", "Approval Gate", "Recovery Type", "Rollback")
+RUNBOOK = ("Runbook", "Runbook Revision", "Runbook Scope")
+SHA = re.compile(r"[0-9a-f]{7,40}")
 FIELD = re.compile(r"\*\*([^:*]+):\*\*[ \t]*(.*)")
 STOP = re.compile(r"STOP:[ \t]+([A-Za-z][A-Za-z0-9_-]*)(?:[ \t]|:|$)")
 STATUS_ROW = re.compile(
@@ -69,7 +71,7 @@ def task_controls(lines, first, markers, name, version):
         line = lines[index - first].lstrip(" ")
         if match := STOP.match(line):
             stops.add(match[1])
-        if (match := FIELD.fullmatch(line)) and match[1] in CONTROLS:
+        if (match := FIELD.fullmatch(line)) and match[1] in CONTROLS + RUNBOOK:
             field, value = match.groups()
             if index >= header_end:
                 if version == 2:
@@ -199,6 +201,12 @@ def validate(path):
                 )
         if gate:
             stops.add(gate)
+        if any(field in fields for field in RUNBOOK):
+            missing = [field for field in RUNBOOK if field not in fields]
+            if missing:
+                raise ValueError(f"Task {name} runbook reference needs {', '.join(missing)}")
+            if not SHA.fullmatch(fields["Runbook Revision"]):
+                raise ValueError(f"Task {name} Runbook Revision must be a commit SHA")
         if not stops and (env in PRODUCTION or recovery in RECOVERY[2:]):
             stops.add("target and action")
         tasks[name] = (env, sorted(stops), dependencies)

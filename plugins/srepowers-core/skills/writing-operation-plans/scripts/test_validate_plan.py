@@ -136,6 +136,18 @@ class PlanContractTests(unittest.TestCase):
         self.assert_invalid(STAGED.replace('**Rollback:** N/A (read-only)', '**Rollback:** restart'),
                             'Task A1: read-only requires Rollback: N/A (read-only)')
 
+    def test_runbook_reference_is_pinned_and_complete(self):
+        reference = ('**Target:** UAT cluster / sample namespace\n'
+                     '**Runbook:** runbooks/pve-node-upgrade.md\n'
+                     '**Runbook Revision:** 3f2c9e1\n'
+                     '**Runbook Scope:** Phases 1-4\n')
+        plan = STAGED.replace('**Target:** UAT cluster / sample namespace\n', reference)
+        result = self.check(plan)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_invalid(plan.replace('**Runbook Revision:** 3f2c9e1\n', ''),
+                            'Task A1 runbook reference needs Runbook Revision')
+        self.assert_invalid(plan.replace('3f2c9e1', 'latest'), 'Task A1 Runbook Revision must be a commit SHA')
+
     def test_conflicting_scope_is_invalid(self):
         self.assert_invalid(STAGED.replace("environments: [uat, prod]", "environment: uat\nenvironments: [uat, prod]"),
                             "declare exactly one of environment or environments")
