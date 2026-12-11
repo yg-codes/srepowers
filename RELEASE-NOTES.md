@@ -1,5 +1,20 @@
 # Release Notes
 
+## 5.44.1 — puppet-fact-query fail-closed fetch
+
+`puppet-fact-query` Method 2 no longer trusts pipeline exit codes: every
+PuppetDB fetch runs `curl -sS -f` and the output is asserted (`jq -e
+'type=="array"'`, then `rows: N`) before use — HTTP error bodies can no longer
+read as a successful pull. Zero rows warns instead of crashing; the
+environment-map fetch keeps a hard fail on 0 nodes, stated explicitly.
+Execution now pipes the staged script over stdin (`ssh 'bash -s' < script`),
+so nothing is written on the master. Adds PuppetDB v4 query-syntax notes from
+the upstream docs (no `fields` parameter; explicit subqueries; `from` requires
+an extract inside) labelled as not exercised by the tested flow, and a
+plain-fetch recipe (unfiltered `/nodes`, `kernelrelease`/`os` facts, local
+`certname` join) validated live 2026-12-11. Workflow, accuracy checklist and
+guardrails updated to match.
+
 ## 5.44.0 — sre-runbook safety contract
 
 `sre-runbook` adopts the operation-plan execution safety principles without a
