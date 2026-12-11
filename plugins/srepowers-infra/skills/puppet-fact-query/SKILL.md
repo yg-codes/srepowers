@@ -287,21 +287,22 @@ directly on the master via SSH.
 
 ### Query pattern
 
-SSH quoting makes inline queries fragile. **Always stage a shell script**:
+SSH quoting makes inline queries fragile. **Always stage a shell script locally
+and pipe it over stdin** (`ssh 'bash -s' < script`) — nothing is written on the
+master:
 
 ```bash
 # 1. Write query script locally
 cat > /tmp/pdb_query.sh << 'EOF'
 #!/bin/bash
 set -euo pipefail
-curl -s 'http://localhost:8080/pdb/query/v4/nodes' \
+curl -sS -f 'http://localhost:8080/pdb/query/v4/nodes' \
   -G \
   --data-urlencode 'query=<JSON_QUERY_HERE>'
 EOF
 
-# 2. SCP + execute
-scp /tmp/pdb_query.sh ${PUPPET_MASTER}:/tmp/pdb_query.sh
-ssh ${PUPPET_MASTER} "bash /tmp/pdb_query.sh"
+# 2. Execute over stdin — nothing is written on the master
+ssh ${PUPPET_MASTER} 'bash -s' < /tmp/pdb_query.sh > /tmp/pdb_result.json
 ```
 
 ### Key field names
@@ -335,16 +336,72 @@ ssh ${PUPPET_MASTER} "bash /tmp/pdb_query.sh"
 
 ### Output processing
 
-Pipe the SSH output to the staged parser or a dedicated script — never use
-`python3 -c` inline:
+Process the fetched local file with the staged parser or a dedicated script —
+never use `python3 -c` inline:
 
 ```bash
-ssh ${PUPPET_MASTER} "bash /tmp/pdb_query.sh" \
-  | python3 /tmp/pdb_parse_ssh.py
+# after the fetch is asserted (below), process the local file
+python3 /tmp/pdb_parse_ssh.py < /tmp/pdb_result.json
 ```
 
 Note: Method 2 output is raw PuppetDB JSON (no HTML tags), so a simple staged
 script works well for processing.
+
+### Fail-closed: exit 0 is not evidence
+
+`curl` without `-f` exits 0 on any HTTP status, and a pipeline reports the
+last command's status — so an HTTP error body ("Unsupported query parameter
+...", an AST validation failure) can flow out of the fetch and read as a
+successful pull. Every Method 2 fetch therefore runs `curl -sS -f` (HTTP 400+
+aborts) **and** the fetched file is asserted before any processing:
+
+```bash
+jq -e 'type=="array"' /tmp/pdb_result.json \
+  || { echo "FAIL: fetch did not return a JSON array (error body? HTML?)"; exit 1; }
+rows=$(jq 'length' /tmp/pdb_result.json)
+echo "rows: $rows"
+if [ "$rows" -eq 0 ]; then
+  echo "WARN: 0 rows — unconfirmed; re-query or broaden the filter before trusting it"
+fi
+```
+
+Pipeline exit 0 alone is not evidence. Anything that is not a JSON array — an
+error body, an HTML page — is FAILURE. Zero rows is **not** a crash: it prints
+`rows: 0` plus a WARN, and the empty result must be re-confirmed (re-query or
+broader filter) before it is reported as an answer. The one exception is the
+environment-map fetch below, where 0 nodes cannot be legitimate — hard FAIL.
+
+### PuppetDB v4 query syntax — from upstream docs only
+
+These notes are taken from the PuppetDB v4 query AST documentation
+(https://github.com/puppetlabs/puppetdb/blob/main/documentation/api/query/v4/ast.markdown)
+and are **not exercised by this skill's tested flow** — the templates above
+and the plain-fetch recipe below are what this skill has run:
+
+- **There is no `fields` parameter.** To limit the returned fields, project
+  with `["extract", ["<FIELD>", ...], <query>]`.
+- **An explicit subquery** takes the form
+  `["in", "certname", ["extract", "certname", ["select_nodes", <query>]]]`.
+- **The `from` form needs an extract inside it**, e.g.
+  `["in", ["certname"], ["from", "nodes", ["extract", ["certname"], <query>]]]`
+  — a bare `from` without an extract does not validate.
+
+### Plain-fetch recipe (validated live, 2026-12-11)
+
+When the answer needs no compound query, skip AST syntax entirely — fetch
+plain and join locally on `certname`:
+
+1. `GET /pdb/query/v4/nodes` unfiltered — returns `certname`,
+   `facts_environment` (plus catalog/report environment and timestamps) for
+   every active node.
+2. `GET /pdb/query/v4/facts` with `["=", "name", "kernelrelease"]`, then
+   `["=", "name", "os"]` — one fact per call; the OS release string is at
+   `.value.release.full` of the `os` fact.
+3. Combine into one JSON object, assert each array with the `jq -e` check
+   above, and join locally on `certname`.
+
+PuppetDB answers what agents **last reported** — facts age matters — not live
+state; check freshness (§Result validity) before scheduling anything.
 
 ## Environment: read the fact, do not derive it
 
@@ -364,16 +421,25 @@ the Method 1 fact results. `nodes` returns `certname` **and**
 curl -s "${PUPPET_WEB_URL}/*/fact/<fact>/json?start=0&length=1000" \
   | python3 /tmp/pdb_parse.py --values > /tmp/facts.tsv
 
-# 2. Authoritative env map (one call, via the master)
+# 2. Authoritative env map (one call, via the master — nothing written there)
 cat > /tmp/pdb_nodes.sh <<'EOF'
 #!/bin/bash
 set -euo pipefail
-curl -s 'http://localhost:8080/pdb/query/v4/nodes'
+curl -sS -f 'http://localhost:8080/pdb/query/v4/nodes'
 EOF
-scp -q /tmp/pdb_nodes.sh ${PUPPET_MASTER}:/tmp/pdb_nodes.sh
-ssh ${PUPPET_MASTER} 'bash /tmp/pdb_nodes.sh' > /tmp/pdb_nodes.json
+ssh ${PUPPET_MASTER} 'bash -s' < /tmp/pdb_nodes.sh > /tmp/pdb_nodes.json
 
-# 3. Join locally (stage a script — never inline python3 -c)
+# 3. Assert the fetch — pipeline exit 0 is not evidence (fail-closed)
+# Unlike fact queries, 0 nodes cannot be legitimate here: hard-fail on it.
+jq -e 'type=="array"' /tmp/pdb_nodes.json \
+  || { echo "FAIL: /tmp/pdb_nodes.json is not a JSON array (error body? HTML?)"; exit 1; }
+rows=$(jq 'length' /tmp/pdb_nodes.json)
+echo "rows: $rows"
+if [ "$rows" -eq 0 ]; then
+  echo "FAIL: 0 nodes — the env map is expected non-empty"; exit 1
+fi
+
+# 4. Join locally (stage a script — never inline python3 -c)
 python3 /tmp/pdb_join_env.py /tmp/pdb_nodes.json /tmp/facts.tsv
 ```
 
@@ -557,15 +623,20 @@ assertion nobody can verify later.
    environment, custom fact).
 3. **Choose method**: single fact → Puppetboard (Method 1); compound → SSH
    (Method 2).
-4. **Execute query** — curl for Method 1; stage script + SCP for Method 2.
-5. **Process output** — pipe through `/tmp/pdb_parse.py` or a staged script.
-6. **Attach environment from `facts_environment`** if the answer is grouped,
+4. **Execute query** — curl for Method 1; staged script over
+   `ssh ${PUPPET_MASTER} 'bash -s' < script > out.json` for Method 2 (nothing
+   written on the master).
+5. **Assert the fetch** — `jq -e 'type=="array"'` on the output file (hard
+   fail on invalid JSON or a non-array), then print `rows: N`; 0 rows gets a
+   WARN, not an exit — except the env-map fetch, where 0 nodes is a hard FAIL.
+6. **Process output** — pipe through `/tmp/pdb_parse.py` or a staged script.
+7. **Attach environment from `facts_environment`** if the answer is grouped,
    counted, or scheduled per env — never from the hostname.
-7. **Check freshness** (and report it) when the result drives scheduling,
+8. **Check freshness** (and report it) when the result drives scheduling,
    sizing, or a change window.
-8. **Resolve IPs** if the user needs them (e.g. for hosts.txt).
-9. **Report results** — query time, node count, sorted list, and any
-   unmatched/stale/absent hosts. If appending to a file, offer to do so.
+9. **Resolve IPs** if the user needs them (e.g. for hosts.txt).
+10. **Report results** — query time, node count, sorted list, and any
+    unmatched/stale/absent hosts. If appending to a file, offer to do so.
 
 ## Accuracy checklist
 
@@ -573,6 +644,9 @@ Run through this before presenting any fleet-wide result. Each line is a real
 defect that shipped a wrong answer:
 
 - [ ] `len(data) == recordsTotal` — result is not truncated
+- [ ] Method 2 output asserted a JSON array (`jq -e`) with the row count
+      printed; a 0-row result was WARN-flagged (env map: hard-failed), not
+      silently accepted
 - [ ] Values are decoded, not raw `["<href>", "<value>"]` blobs
 - [ ] Environment came from `facts_environment`, not a hostname pattern
 - [ ] Hosts matching **no** classification rule are **counted and named**, not
@@ -598,6 +672,9 @@ defect that shipped a wrong answer:
   was unavailable and the hostname was used, say so in the output.
 - **A fact is a report, not the live system.** For anything that gates a
   change, re-read the value on the host before acting on it.
+- **Exit 0 is not evidence.** Method 2 fetches use `curl -sS -f` and the
+  output is asserted (`jq -e 'type=="array"'`, row count printed) before use
+  — an HTTP error body must fail loudly, not parse as data.
 
 ## See also
 
